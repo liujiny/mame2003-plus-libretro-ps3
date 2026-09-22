@@ -78,17 +78,18 @@ static void r2_draw_one_sprite(struct mame_bitmap *bitmap, const struct rectangl
 
 static void draw_sprites(struct mame_bitmap *bitmap, const struct rectangle *cliprect, int priority)
 {
-	const UINT8 *base = spriteram;
+	/* The SEI25x reads the snapshot latched by the write to 0x68e, not
+	 * the CPU's work list. Live RAM can contain a new code/size but the
+	 * previous sprite's coordinates while the COP builds the next list. */
+	const UINT8 *base = buffered_spriteram;
 	const UINT8 *source;
-	int start;
 
-	if (!spriteram || !Machine->gfx[2]) return;
+	if (!base || spriteram_size < 8 || !Machine->gfx[2]) return;
 	if (r2_video_enable() & 0x10) return;
 
-	start = r2_sprites_cur_start;
-	if (start > 0xff8) start = 0xff8;
-	start &= ~7;
-	source = base + start;
+	/* COP channel 0x14 is tilemap DMA, not a sprite-list length register.
+	 * Walk the complete latched sprite RAM, as on the later MAME driver. */
+	source = base + ((spriteram_size - 8) & ~(size_t)7);
 
 	while (source >= base)
 	{
@@ -105,7 +106,11 @@ static void draw_sprites(struct mame_bitmap *bitmap, const struct rectangle *cli
 		int xstep = 16, ystep = 16;
 		int xt, yt;
 
-		if (pri == priority)
+		/* Code zero marks an empty/control entry (including the sprite-RAM
+		 * header), not drawable tile zero. Match MAME's SEI25x sprite device
+		 * and reject the whole entry before expanding its size fields. Drawing
+		 * it can leave a block at (0,0), the lower-left corner after ROT270. */
+		if (tile_number != 0 && pri == priority)
 		{
 			if (xflip) { ystep = -16; sy += ytlim * 16 - 16; }
 			if (yflip) { xstep = -16; sx += xtlim * 16 - 16; }
@@ -196,6 +201,9 @@ static void get_text_tile_info(int tile_index)
 
 VIDEO_START(raiden2)
 {
+	/* Generic video allocates/registers the 4 KiB snapshot for save states.
+	 * Do not display uninitialised data before the first hardware latch. */
+	memset(buffered_spriteram, 0, spriteram_size);
 	text_layer       = tilemap_create(get_text_tile_info, tilemap_scan_rows, TILEMAP_TRANSPARENT, 8, 8, 64, 32);
 	background_layer = tilemap_create(get_back_tile_info, tilemap_scan_rows, TILEMAP_TRANSPARENT, 16, 16, 32, 32);
 	midground_layer  = tilemap_create(get_mid_tile_info, tilemap_scan_rows, TILEMAP_TRANSPARENT, 16, 16, 32, 32);
@@ -278,8 +286,10 @@ MEMORY_END
 
 static MEMORY_WRITE_START( raiden2_writemem )
 	{ 0x00000, 0x003ff, MWA_RAM },
+	/* Specific register must precede the overlapping COP range: the old
+	 * memory-map builder gives the first matching entry precedence. */
+	{ 0x0068e, 0x0068f, buffer_spriteram_w },
 	{ 0x00400, 0x006ff, r2_cop_w },
-	{ 0x0068e, 0x0068f, MWA_NOP },
 	{ 0x00700, 0x0071f, r2_sound_main_w },
 	{ 0x00000, 0x007ff, MWA_RAM },
 	{ 0x00800, 0x0bfff, MWA_RAM },
@@ -578,6 +588,8 @@ static MACHINE_INIT(raiden2)
 	r2_layer_enable = 0;
 	r2_prg_bank = 0;
 	r2_reset_cop();
+	if (buffered_spriteram)
+		memset(buffered_spriteram, 0, spriteram_size);
 
 	/* Working later driver starts on entries 2/3.  Use BANK3/BANK4 so the
 	   sound CPU can keep BANK1 for the Seibu sound ROM. */
@@ -598,7 +610,7 @@ static MACHINE_DRIVER_START( raiden2 )
 	MDRV_VBLANK_DURATION(DEFAULT_60HZ_VBLANK_DURATION)
 	MDRV_MACHINE_INIT(raiden2)
 
-	MDRV_VIDEO_ATTRIBUTES(VIDEO_TYPE_RASTER)
+	MDRV_VIDEO_ATTRIBUTES(VIDEO_TYPE_RASTER | VIDEO_BUFFERS_SPRITERAM)
 	MDRV_SCREEN_SIZE(64*8, 64*8)
 	MDRV_VISIBLE_AREA(0*8, 40*8-1, 0*8, 30*8-1)
 	MDRV_GFXDECODE(raiden2_gfxdecodeinfo)

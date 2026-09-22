@@ -241,7 +241,7 @@ struct GfxElement *decodegfx(const UINT8 *src,const struct GfxLayout *gl)
 	}
 	else
 	{
-#ifdef __PS3__
+#if defined(__PS3__) || defined(MAME2003_TEST_PACKED_GFX)
 		/* PS3: keep 4bpp decoded graphics in packed-nibble form.  This
 		 * is deliberately unconditional: the driver name is not reliable
 		 * while the graphics table is being decoded. */
