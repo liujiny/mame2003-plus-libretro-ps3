@@ -838,6 +838,16 @@ static int decode_graphics(const struct GfxDecodeInfo *gfxdecodeinfo)
 		struct GfxLayout glcopy;
 		int j;
 
+		/* A driver may defer a workspace allocation until driver_init.
+		 * If that allocation failed, do not decode through a NULL source. */
+		if (!region_base)
+		{
+			log_cb(RETRO_LOG_ERROR, LOGPRE
+				"Missing graphics region %d (allocation or driver init failed)\n",
+				gfxdecodeinfo[i].memory_region);
+			return 1;
+		}
+
 		/* make a copy of the layout */
 		glcopy = *gfxdecodeinfo[i].gfxlayout;
 

@@ -2,14 +2,12 @@
 /* see drivers/pgm.c for notes on where improvements can be made */
 
 #include "driver.h"
+#include "includes/pgm.h"
 
 extern data16_t *pgm_mainram, *pgm_bg_videoram, *pgm_tx_videoram, *pgm_videoregs, *pgm_rowscrollram;
 static struct tilemap *pgm_tx_tilemap, *pgm_bg_tilemap;
 static UINT16 *sprite_bitmap;
 static data16_t *pgm_spritebufferram; /* buffered spriteram*/
-
-extern data8_t *pgm_sprite_a_region;   /* = memory_region       ( REGION_GFX4 ); */
-extern size_t	pgm_sprite_a_region_allocate;
 
 /* Sprites - These are a pain! */
 
@@ -22,6 +20,7 @@ static void pgm_drawsprite(int wide, int high, int xpos, int ypos, int palt, int
 	size_t  bdatasize = memory_region_length( REGION_GFX4 )-1;
 	data8_t *adata    = pgm_sprite_a_region;
 	size_t  adatasize = pgm_sprite_a_region_allocate-1;
+	size_t  colourbytes = pgm_sprite_a_region_size;
 
 	data16_t *dest;
 	data16_t msk;
@@ -48,22 +47,22 @@ static void pgm_drawsprite(int wide, int high, int xpos, int ypos, int palt, int
 						offset = xdrawpos + ((448+32+32) * ydrawpos);
 						dest = &sprite_bitmap[offset];
 						msk = (( bdata[(boffset+0) & bdatasize] << 8) |( bdata[(boffset+1) & bdatasize] << 0) );
-						if (!(msk & 0x0100)) { if (draw)  dest[0]  = adata[aoffset & adatasize]+ palt*32;aoffset++; }
-						if (!(msk & 0x0200)) { if (draw)  dest[1]  = adata[aoffset & adatasize]+ palt*32;aoffset++; }
-						if (!(msk & 0x0400)) { if (draw)  dest[2]  = adata[aoffset & adatasize]+ palt*32;aoffset++; }
-						if (!(msk & 0x0800)) { if (draw)  dest[3]  = adata[aoffset & adatasize]+ palt*32;aoffset++; }
-						if (!(msk & 0x1000)) { if (draw)  dest[4]  = adata[aoffset & adatasize]+ palt*32;aoffset++; }
-						if (!(msk & 0x2000)) { if (draw)  dest[5]  = adata[aoffset & adatasize]+ palt*32;aoffset++; }
-						if (!(msk & 0x4000)) { if (draw)  dest[6]  = adata[aoffset & adatasize]+ palt*32;aoffset++; }
-						if (!(msk & 0x8000)) { if (draw)  dest[7]  = adata[aoffset & adatasize]+ palt*32;aoffset++; }
-						if (!(msk & 0x0001)) { if (draw)  dest[8]  = adata[aoffset & adatasize]+ palt*32;aoffset++; }
-						if (!(msk & 0x0002)) { if (draw)  dest[9]  = adata[aoffset & adatasize]+ palt*32;aoffset++; }
-						if (!(msk & 0x0004)) { if (draw)  dest[10] = adata[aoffset & adatasize]+ palt*32;aoffset++; }
-						if (!(msk & 0x0008)) { if (draw)  dest[11] = adata[aoffset & adatasize]+ palt*32;aoffset++; }
-						if (!(msk & 0x0010)) { if (draw)  dest[12] = adata[aoffset & adatasize]+ palt*32;aoffset++; }
-						if (!(msk & 0x0020)) { if (draw)  dest[13] = adata[aoffset & adatasize]+ palt*32;aoffset++; }
-						if (!(msk & 0x0040)) { if (draw)  dest[14] = adata[aoffset & adatasize]+ palt*32;aoffset++; }
-						if (!(msk & 0x0080)) { if (draw)  dest[15] = adata[aoffset & adatasize]+ palt*32;aoffset++; }
+						if (!(msk & 0x0100)) { if (draw)  dest[0]  = pgm_sprite_colour(adata, adatasize, colourbytes, aoffset)+ palt*32;aoffset++; }
+						if (!(msk & 0x0200)) { if (draw)  dest[1]  = pgm_sprite_colour(adata, adatasize, colourbytes, aoffset)+ palt*32;aoffset++; }
+						if (!(msk & 0x0400)) { if (draw)  dest[2]  = pgm_sprite_colour(adata, adatasize, colourbytes, aoffset)+ palt*32;aoffset++; }
+						if (!(msk & 0x0800)) { if (draw)  dest[3]  = pgm_sprite_colour(adata, adatasize, colourbytes, aoffset)+ palt*32;aoffset++; }
+						if (!(msk & 0x1000)) { if (draw)  dest[4]  = pgm_sprite_colour(adata, adatasize, colourbytes, aoffset)+ palt*32;aoffset++; }
+						if (!(msk & 0x2000)) { if (draw)  dest[5]  = pgm_sprite_colour(adata, adatasize, colourbytes, aoffset)+ palt*32;aoffset++; }
+						if (!(msk & 0x4000)) { if (draw)  dest[6]  = pgm_sprite_colour(adata, adatasize, colourbytes, aoffset)+ palt*32;aoffset++; }
+						if (!(msk & 0x8000)) { if (draw)  dest[7]  = pgm_sprite_colour(adata, adatasize, colourbytes, aoffset)+ palt*32;aoffset++; }
+						if (!(msk & 0x0001)) { if (draw)  dest[8]  = pgm_sprite_colour(adata, adatasize, colourbytes, aoffset)+ palt*32;aoffset++; }
+						if (!(msk & 0x0002)) { if (draw)  dest[9]  = pgm_sprite_colour(adata, adatasize, colourbytes, aoffset)+ palt*32;aoffset++; }
+						if (!(msk & 0x0004)) { if (draw)  dest[10] = pgm_sprite_colour(adata, adatasize, colourbytes, aoffset)+ palt*32;aoffset++; }
+						if (!(msk & 0x0008)) { if (draw)  dest[11] = pgm_sprite_colour(adata, adatasize, colourbytes, aoffset)+ palt*32;aoffset++; }
+						if (!(msk & 0x0010)) { if (draw)  dest[12] = pgm_sprite_colour(adata, adatasize, colourbytes, aoffset)+ palt*32;aoffset++; }
+						if (!(msk & 0x0020)) { if (draw)  dest[13] = pgm_sprite_colour(adata, adatasize, colourbytes, aoffset)+ palt*32;aoffset++; }
+						if (!(msk & 0x0040)) { if (draw)  dest[14] = pgm_sprite_colour(adata, adatasize, colourbytes, aoffset)+ palt*32;aoffset++; }
+						if (!(msk & 0x0080)) { if (draw)  dest[15] = pgm_sprite_colour(adata, adatasize, colourbytes, aoffset)+ palt*32;aoffset++; }
 					}
 					boffset+=2;
 				}
@@ -76,22 +75,22 @@ static void pgm_drawsprite(int wide, int high, int xpos, int ypos, int palt, int
 						offset = xdrawpos + ((448+32+32) * ydrawpos);
 						dest = &sprite_bitmap[offset];
 						msk = (( bdata[(boffset+0) & bdatasize] << 8) |( bdata[(boffset+1) & bdatasize] << 0) );
-						if (!(msk & 0x0100)) { if (draw)  dest[15]  = adata[aoffset & adatasize]+ palt*32;aoffset++; }
-						if (!(msk & 0x0200)) { if (draw)  dest[14]  = adata[aoffset & adatasize]+ palt*32;aoffset++; }
-						if (!(msk & 0x0400)) { if (draw)  dest[13]  = adata[aoffset & adatasize]+ palt*32;aoffset++; }
-						if (!(msk & 0x0800)) { if (draw)  dest[12]  = adata[aoffset & adatasize]+ palt*32;aoffset++; }
-						if (!(msk & 0x1000)) { if (draw)  dest[11]  = adata[aoffset & adatasize]+ palt*32;aoffset++; }
-						if (!(msk & 0x2000)) { if (draw)  dest[10]  = adata[aoffset & adatasize]+ palt*32;aoffset++; }
-						if (!(msk & 0x4000)) { if (draw)  dest[9]  = adata[aoffset & adatasize]+ palt*32;aoffset++; }
-						if (!(msk & 0x8000)) { if (draw)  dest[8]  = adata[aoffset & adatasize]+ palt*32;aoffset++; }
-						if (!(msk & 0x0001)) { if (draw)  dest[7]  = adata[aoffset & adatasize]+ palt*32;aoffset++; }
-						if (!(msk & 0x0002)) { if (draw)  dest[6]  = adata[aoffset & adatasize]+ palt*32;aoffset++; }
-						if (!(msk & 0x0004)) { if (draw)  dest[5] = adata[aoffset & adatasize]+ palt*32;aoffset++; }
-						if (!(msk & 0x0008)) { if (draw)  dest[4] = adata[aoffset & adatasize]+ palt*32;aoffset++; }
-						if (!(msk & 0x0010)) { if (draw)  dest[3] = adata[aoffset & adatasize]+ palt*32;aoffset++; }
-						if (!(msk & 0x0020)) { if (draw)  dest[2] = adata[aoffset & adatasize]+ palt*32;aoffset++; }
-						if (!(msk & 0x0040)) { if (draw)  dest[1] = adata[aoffset & adatasize]+ palt*32;aoffset++; }
-						if (!(msk & 0x0080)) { if (draw)  dest[0] = adata[aoffset & adatasize]+ palt*32;aoffset++; }
+						if (!(msk & 0x0100)) { if (draw)  dest[15]  = pgm_sprite_colour(adata, adatasize, colourbytes, aoffset)+ palt*32;aoffset++; }
+						if (!(msk & 0x0200)) { if (draw)  dest[14]  = pgm_sprite_colour(adata, adatasize, colourbytes, aoffset)+ palt*32;aoffset++; }
+						if (!(msk & 0x0400)) { if (draw)  dest[13]  = pgm_sprite_colour(adata, adatasize, colourbytes, aoffset)+ palt*32;aoffset++; }
+						if (!(msk & 0x0800)) { if (draw)  dest[12]  = pgm_sprite_colour(adata, adatasize, colourbytes, aoffset)+ palt*32;aoffset++; }
+						if (!(msk & 0x1000)) { if (draw)  dest[11]  = pgm_sprite_colour(adata, adatasize, colourbytes, aoffset)+ palt*32;aoffset++; }
+						if (!(msk & 0x2000)) { if (draw)  dest[10]  = pgm_sprite_colour(adata, adatasize, colourbytes, aoffset)+ palt*32;aoffset++; }
+						if (!(msk & 0x4000)) { if (draw)  dest[9]  = pgm_sprite_colour(adata, adatasize, colourbytes, aoffset)+ palt*32;aoffset++; }
+						if (!(msk & 0x8000)) { if (draw)  dest[8]  = pgm_sprite_colour(adata, adatasize, colourbytes, aoffset)+ palt*32;aoffset++; }
+						if (!(msk & 0x0001)) { if (draw)  dest[7]  = pgm_sprite_colour(adata, adatasize, colourbytes, aoffset)+ palt*32;aoffset++; }
+						if (!(msk & 0x0002)) { if (draw)  dest[6]  = pgm_sprite_colour(adata, adatasize, colourbytes, aoffset)+ palt*32;aoffset++; }
+						if (!(msk & 0x0004)) { if (draw)  dest[5] = pgm_sprite_colour(adata, adatasize, colourbytes, aoffset)+ palt*32;aoffset++; }
+						if (!(msk & 0x0008)) { if (draw)  dest[4] = pgm_sprite_colour(adata, adatasize, colourbytes, aoffset)+ palt*32;aoffset++; }
+						if (!(msk & 0x0010)) { if (draw)  dest[3] = pgm_sprite_colour(adata, adatasize, colourbytes, aoffset)+ palt*32;aoffset++; }
+						if (!(msk & 0x0020)) { if (draw)  dest[2] = pgm_sprite_colour(adata, adatasize, colourbytes, aoffset)+ palt*32;aoffset++; }
+						if (!(msk & 0x0040)) { if (draw)  dest[1] = pgm_sprite_colour(adata, adatasize, colourbytes, aoffset)+ palt*32;aoffset++; }
+						if (!(msk & 0x0080)) { if (draw)  dest[0] = pgm_sprite_colour(adata, adatasize, colourbytes, aoffset)+ palt*32;aoffset++; }
 					}
 					boffset+=2;
 				}
@@ -110,22 +109,22 @@ static void pgm_drawsprite(int wide, int high, int xpos, int ypos, int palt, int
 						offset = xdrawpos + ((448+32+32) * ydrawpos);
 						dest = &sprite_bitmap[offset];
 						msk = (( bdata[(boffset+0) & bdatasize] << 8) |( bdata[(boffset+1) & bdatasize] << 0) );
-						if (!(msk & 0x0100)) { if (draw)  dest[0]  = adata[aoffset & adatasize]+ palt*32;aoffset++; }
-						if (!(msk & 0x0200)) { if (draw)  dest[1]  = adata[aoffset & adatasize]+ palt*32;aoffset++; }
-						if (!(msk & 0x0400)) { if (draw)  dest[2]  = adata[aoffset & adatasize]+ palt*32;aoffset++; }
-						if (!(msk & 0x0800)) { if (draw)  dest[3]  = adata[aoffset & adatasize]+ palt*32;aoffset++; }
-						if (!(msk & 0x1000)) { if (draw)  dest[4]  = adata[aoffset & adatasize]+ palt*32;aoffset++; }
-						if (!(msk & 0x2000)) { if (draw)  dest[5]  = adata[aoffset & adatasize]+ palt*32;aoffset++; }
-						if (!(msk & 0x4000)) { if (draw)  dest[6]  = adata[aoffset & adatasize]+ palt*32;aoffset++; }
-						if (!(msk & 0x8000)) { if (draw)  dest[7]  = adata[aoffset & adatasize]+ palt*32;aoffset++; }
-						if (!(msk & 0x0001)) { if (draw)  dest[8]  = adata[aoffset & adatasize]+ palt*32;aoffset++; }
-						if (!(msk & 0x0002)) { if (draw)  dest[9]  = adata[aoffset & adatasize]+ palt*32;aoffset++; }
-						if (!(msk & 0x0004)) { if (draw)  dest[10] = adata[aoffset & adatasize]+ palt*32;aoffset++; }
-						if (!(msk & 0x0008)) { if (draw)  dest[11] = adata[aoffset & adatasize]+ palt*32;aoffset++; }
-						if (!(msk & 0x0010)) { if (draw)  dest[12] = adata[aoffset & adatasize]+ palt*32;aoffset++; }
-						if (!(msk & 0x0020)) { if (draw)  dest[13] = adata[aoffset & adatasize]+ palt*32;aoffset++; }
-						if (!(msk & 0x0040)) { if (draw)  dest[14] = adata[aoffset & adatasize]+ palt*32;aoffset++; }
-						if (!(msk & 0x0080)) { if (draw)  dest[15] = adata[aoffset & adatasize]+ palt*32;aoffset++; }
+						if (!(msk & 0x0100)) { if (draw)  dest[0]  = pgm_sprite_colour(adata, adatasize, colourbytes, aoffset)+ palt*32;aoffset++; }
+						if (!(msk & 0x0200)) { if (draw)  dest[1]  = pgm_sprite_colour(adata, adatasize, colourbytes, aoffset)+ palt*32;aoffset++; }
+						if (!(msk & 0x0400)) { if (draw)  dest[2]  = pgm_sprite_colour(adata, adatasize, colourbytes, aoffset)+ palt*32;aoffset++; }
+						if (!(msk & 0x0800)) { if (draw)  dest[3]  = pgm_sprite_colour(adata, adatasize, colourbytes, aoffset)+ palt*32;aoffset++; }
+						if (!(msk & 0x1000)) { if (draw)  dest[4]  = pgm_sprite_colour(adata, adatasize, colourbytes, aoffset)+ palt*32;aoffset++; }
+						if (!(msk & 0x2000)) { if (draw)  dest[5]  = pgm_sprite_colour(adata, adatasize, colourbytes, aoffset)+ palt*32;aoffset++; }
+						if (!(msk & 0x4000)) { if (draw)  dest[6]  = pgm_sprite_colour(adata, adatasize, colourbytes, aoffset)+ palt*32;aoffset++; }
+						if (!(msk & 0x8000)) { if (draw)  dest[7]  = pgm_sprite_colour(adata, adatasize, colourbytes, aoffset)+ palt*32;aoffset++; }
+						if (!(msk & 0x0001)) { if (draw)  dest[8]  = pgm_sprite_colour(adata, adatasize, colourbytes, aoffset)+ palt*32;aoffset++; }
+						if (!(msk & 0x0002)) { if (draw)  dest[9]  = pgm_sprite_colour(adata, adatasize, colourbytes, aoffset)+ palt*32;aoffset++; }
+						if (!(msk & 0x0004)) { if (draw)  dest[10] = pgm_sprite_colour(adata, adatasize, colourbytes, aoffset)+ palt*32;aoffset++; }
+						if (!(msk & 0x0008)) { if (draw)  dest[11] = pgm_sprite_colour(adata, adatasize, colourbytes, aoffset)+ palt*32;aoffset++; }
+						if (!(msk & 0x0010)) { if (draw)  dest[12] = pgm_sprite_colour(adata, adatasize, colourbytes, aoffset)+ palt*32;aoffset++; }
+						if (!(msk & 0x0020)) { if (draw)  dest[13] = pgm_sprite_colour(adata, adatasize, colourbytes, aoffset)+ palt*32;aoffset++; }
+						if (!(msk & 0x0040)) { if (draw)  dest[14] = pgm_sprite_colour(adata, adatasize, colourbytes, aoffset)+ palt*32;aoffset++; }
+						if (!(msk & 0x0080)) { if (draw)  dest[15] = pgm_sprite_colour(adata, adatasize, colourbytes, aoffset)+ palt*32;aoffset++; }
 					}
 					boffset+=2;
 				}
@@ -138,22 +137,22 @@ static void pgm_drawsprite(int wide, int high, int xpos, int ypos, int palt, int
 						offset = xdrawpos + ((448+32+32) * ydrawpos);
 						dest = &sprite_bitmap[offset];
 						msk = (( bdata[(boffset+0) & bdatasize] << 8) |( bdata[(boffset+1) & bdatasize] << 0) );
-						if (!(msk & 0x0100)) { if (draw)  dest[15]  = adata[aoffset & adatasize]+ palt*32;aoffset++; }
-						if (!(msk & 0x0200)) { if (draw)  dest[14]  = adata[aoffset & adatasize]+ palt*32;aoffset++; }
-						if (!(msk & 0x0400)) { if (draw)  dest[13]  = adata[aoffset & adatasize]+ palt*32;aoffset++; }
-						if (!(msk & 0x0800)) { if (draw)  dest[12]  = adata[aoffset & adatasize]+ palt*32;aoffset++; }
-						if (!(msk & 0x1000)) { if (draw)  dest[11]  = adata[aoffset & adatasize]+ palt*32;aoffset++; }
-						if (!(msk & 0x2000)) { if (draw)  dest[10]  = adata[aoffset & adatasize]+ palt*32;aoffset++; }
-						if (!(msk & 0x4000)) { if (draw)  dest[9]  = adata[aoffset & adatasize]+ palt*32;aoffset++; }
-						if (!(msk & 0x8000)) { if (draw)  dest[8]  = adata[aoffset & adatasize]+ palt*32;aoffset++; }
-						if (!(msk & 0x0001)) { if (draw)  dest[7]  = adata[aoffset & adatasize]+ palt*32;aoffset++; }
-						if (!(msk & 0x0002)) { if (draw)  dest[6]  = adata[aoffset & adatasize]+ palt*32;aoffset++; }
-						if (!(msk & 0x0004)) { if (draw)  dest[5] = adata[aoffset & adatasize]+ palt*32;aoffset++; }
-						if (!(msk & 0x0008)) { if (draw)  dest[4] = adata[aoffset & adatasize]+ palt*32;aoffset++; }
-						if (!(msk & 0x0010)) { if (draw)  dest[3] = adata[aoffset & adatasize]+ palt*32;aoffset++; }
-						if (!(msk & 0x0020)) { if (draw)  dest[2] = adata[aoffset & adatasize]+ palt*32;aoffset++; }
-						if (!(msk & 0x0040)) { if (draw)  dest[1] = adata[aoffset & adatasize]+ palt*32;aoffset++; }
-						if (!(msk & 0x0080)) { if (draw)  dest[0] = adata[aoffset & adatasize]+ palt*32;aoffset++; }
+						if (!(msk & 0x0100)) { if (draw)  dest[15]  = pgm_sprite_colour(adata, adatasize, colourbytes, aoffset)+ palt*32;aoffset++; }
+						if (!(msk & 0x0200)) { if (draw)  dest[14]  = pgm_sprite_colour(adata, adatasize, colourbytes, aoffset)+ palt*32;aoffset++; }
+						if (!(msk & 0x0400)) { if (draw)  dest[13]  = pgm_sprite_colour(adata, adatasize, colourbytes, aoffset)+ palt*32;aoffset++; }
+						if (!(msk & 0x0800)) { if (draw)  dest[12]  = pgm_sprite_colour(adata, adatasize, colourbytes, aoffset)+ palt*32;aoffset++; }
+						if (!(msk & 0x1000)) { if (draw)  dest[11]  = pgm_sprite_colour(adata, adatasize, colourbytes, aoffset)+ palt*32;aoffset++; }
+						if (!(msk & 0x2000)) { if (draw)  dest[10]  = pgm_sprite_colour(adata, adatasize, colourbytes, aoffset)+ palt*32;aoffset++; }
+						if (!(msk & 0x4000)) { if (draw)  dest[9]  = pgm_sprite_colour(adata, adatasize, colourbytes, aoffset)+ palt*32;aoffset++; }
+						if (!(msk & 0x8000)) { if (draw)  dest[8]  = pgm_sprite_colour(adata, adatasize, colourbytes, aoffset)+ palt*32;aoffset++; }
+						if (!(msk & 0x0001)) { if (draw)  dest[7]  = pgm_sprite_colour(adata, adatasize, colourbytes, aoffset)+ palt*32;aoffset++; }
+						if (!(msk & 0x0002)) { if (draw)  dest[6]  = pgm_sprite_colour(adata, adatasize, colourbytes, aoffset)+ palt*32;aoffset++; }
+						if (!(msk & 0x0004)) { if (draw)  dest[5] = pgm_sprite_colour(adata, adatasize, colourbytes, aoffset)+ palt*32;aoffset++; }
+						if (!(msk & 0x0008)) { if (draw)  dest[4] = pgm_sprite_colour(adata, adatasize, colourbytes, aoffset)+ palt*32;aoffset++; }
+						if (!(msk & 0x0010)) { if (draw)  dest[3] = pgm_sprite_colour(adata, adatasize, colourbytes, aoffset)+ palt*32;aoffset++; }
+						if (!(msk & 0x0020)) { if (draw)  dest[2] = pgm_sprite_colour(adata, adatasize, colourbytes, aoffset)+ palt*32;aoffset++; }
+						if (!(msk & 0x0040)) { if (draw)  dest[1] = pgm_sprite_colour(adata, adatasize, colourbytes, aoffset)+ palt*32;aoffset++; }
+						if (!(msk & 0x0080)) { if (draw)  dest[0] = pgm_sprite_colour(adata, adatasize, colourbytes, aoffset)+ palt*32;aoffset++; }
 					}
 					boffset+=2;
 				}
@@ -278,16 +277,25 @@ static void get_pgm_bg_tilemap_tile_info(int tile_index)
 
 VIDEO_START( pgm )
 {
+	if (!pgm_gfx_init_ok)
+	{
+		log_cb(RETRO_LOG_ERROR, LOGPRE "PGM: graphics initialisation failed; aborting load\n");
+		return 1;
+	}
 	pgm_tx_tilemap= tilemap_create(get_pgm_tx_tilemap_tile_info,tilemap_scan_rows,TILEMAP_TRANSPARENT, 8, 8,64,32);
+	if (!pgm_tx_tilemap) return 1;
 	tilemap_set_transparent_pen(pgm_tx_tilemap,15);
 
 /*	pgm_bg_tilemap = tilemap_create(get_pgm_bg_tilemap_tile_info,tilemap_scan_rows,TILEMAP_TRANSPARENT, 32, 32,64,64); */
 	pgm_bg_tilemap = tilemap_create(get_pgm_bg_tilemap_tile_info,tilemap_scan_rows,TILEMAP_TRANSPARENT, 32, 32,64,16);
+	if (!pgm_bg_tilemap) return 1;
 	tilemap_set_transparent_pen(pgm_bg_tilemap,31);
 /*	tilemap_set_scroll_rows(pgm_bg_tilemap,64*32); */
 	tilemap_set_scroll_rows(pgm_bg_tilemap,16*32);
 
 	pgm_spritebufferram = auto_malloc (0xa00);
+	if (!pgm_spritebufferram) return 1;
+	memset(pgm_spritebufferram, 0, 0xa00);
 
 	sprite_bitmap		= auto_malloc((448+32+32) * 224 * sizeof(UINT16));
 	if (!sprite_bitmap) return 1;

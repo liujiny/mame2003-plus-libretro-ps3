@@ -1,9 +1,11 @@
 /* Headless, deterministic Raiden II regression replay; no ROMs included.
- * Build: cc -O2 -Wall tools/replay_raiden2.c -ldl -o /tmp/replay-raiden2
+ * Build: cc -O2 -Wall -Wl,--export-dynamic tools/replay_raiden2.c -ldl -o /tmp/replay-raiden2
  * Run: /tmp/replay-raiden2 core.so raiden2.zip NEW_OUTPUT_DIR 9000 60 1
  * R2_CHECK_STATE=1 also compares 30 rendered frames across save/load.
  * R2_MENU=1 toggles the internal MAME menu after frame 2800.
  * R2_LOAD_STATE=path loads a raw MAMESAVE after 60 warmup frames.
+ * Also usable with PGM ROMs: R2_FIXED_TIME=epoch freezes the RTC,
+ * R2_INPUT_DELAY=frames delays coin/start, and R2_HASH_LOG=1 logs every frame.
  * Use a fresh output directory each time (NVRAM/hiscores affect replays).
  */
 #include "../src/libretro-common/include/libretro.h"
@@ -14,16 +16,34 @@
 #include <string.h>
 #include <stdint.h>
 #include <sys/stat.h>
+#include <time.h>
 
 static struct { char *key; char *value; } opts[512];
 static unsigned nopts, frame, pixel_format, capture_step = 60;
 static const char *outdir;
 static FILE *trace;
+static FILE *hash_log;
 static void (*probe)(FILE *);
 static int play;
+static unsigned input_delay;
 static uint32_t video_hash;
 static unsigned black_sum[513][513];
 static int find_blocks;
+/* Exported by the replay executable so dlopened cores see a repeatable RTC.
+ * Leave monotonic clocks and emulation timing untouched. */
+time_t time(time_t *result)
+{
+   const char *fixed = getenv("R2_FIXED_TIME");
+   struct timespec now;
+   time_t value;
+   if (fixed) value = (time_t)strtoll(fixed, NULL, 10);
+   else {
+      if (clock_gettime(CLOCK_REALTIME, &now)) return (time_t)-1;
+      value = now.tv_sec;
+   }
+   if (result) *result = value;
+   return value;
+}
 static unsigned pixel(const void *data, unsigned x, unsigned y, size_t pitch)
 {
    if (pixel_format == RETRO_PIXEL_FORMAT_XRGB8888)
@@ -96,6 +116,7 @@ static void video(const void *data, unsigned w, unsigned h, size_t pitch)
          video_hash=(video_hash ^ ((const unsigned char *)data)[y*pitch+x])*16777619U;
    }
    if (probe && trace) { fprintf(trace, "FRAME %u\n", frame); probe(trace); }
+   if (hash_log) fprintf(hash_log, "%u %08x\n", frame, video_hash);
    if (find_blocks && data && w<=512 && h<=512 && frame>700) {
       for(y=0;y<h;y++) for(x=0;x<w;x++)
          black_sum[y+1][x+1]=black_sum[y][x+1]+black_sum[y+1][x]-black_sum[y][x]+(pixel(data,x,y,pitch)==0);
@@ -135,15 +156,17 @@ static size_t audio_batch(const int16_t *d, size_t n) { (void)d; return n; }
 static void poll(void) {}
 static int16_t input(unsigned p, unsigned dev, unsigned idx, unsigned id)
 {
+	unsigned input_frame;
 	if (dev == RETRO_DEVICE_KEYBOARD && id == RETROK_TAB && getenv("R2_MENU"))
 		return frame >= 2800 && frame % 31 == 0;
-   if (!play || p || dev != RETRO_DEVICE_JOYPAD) return 0;
-   if (id == RETRO_DEVICE_ID_JOYPAD_SELECT) return frame >= 200 && frame < 205;
-   if (id == RETRO_DEVICE_ID_JOYPAD_START) return frame >= 230 && frame < 235;
-   if (id == RETRO_DEVICE_ID_JOYPAD_B) return frame >= 235;
+   if (!play || p || dev != RETRO_DEVICE_JOYPAD || frame < input_delay) return 0;
+   input_frame = frame - input_delay;
+   if (id == RETRO_DEVICE_ID_JOYPAD_SELECT) return input_frame >= 200 && input_frame < 205;
+   if (id == RETRO_DEVICE_ID_JOYPAD_START) return input_frame >= 230 && input_frame < 235;
+   if (id == RETRO_DEVICE_ID_JOYPAD_B) return input_frame >= 235;
    if (getenv("R2_MOVE")) {
-      if (id == RETRO_DEVICE_ID_JOYPAD_LEFT) return frame>=750 && frame<780;
-      if (id == RETRO_DEVICE_ID_JOYPAD_RIGHT) return frame>=1650 && frame<1710;
+      if (id == RETRO_DEVICE_ID_JOYPAD_LEFT) return input_frame>=750 && input_frame<780;
+      if (id == RETRO_DEVICE_ID_JOYPAD_RIGHT) return input_frame>=1650 && input_frame<1710;
    }
    (void)idx; return 0;
 }
@@ -154,8 +177,13 @@ int main(int argc, char **argv)
    if (argc < 5) { fprintf(stderr,"usage: replay core.so raiden2.zip output_dir frames [capture_step] [play]\n"); return 1; }
    outdir=argv[3]; frames=atoi(argv[4]); if(argc>5)capture_step=atoi(argv[5]); if(argc>6)play=atoi(argv[6]);
    find_blocks = getenv("R2_FIND_BLOCKS") != NULL;
+   if (getenv("R2_INPUT_DELAY")) input_delay = strtoul(getenv("R2_INPUT_DELAY"), NULL, 10);
    if (!frames || !capture_step) { fprintf(stderr,"frames and capture_step must be positive\n"); return 1; }
    if (mkdir(outdir,0755)) { perror("create fresh output directory"); return 1; }
+   if (getenv("R2_HASH_LOG")) {
+      snprintf(path, sizeof(path), "%s/frame-hashes.txt", outdir);
+      hash_log = fopen(path, "w"); if (!hash_log) { perror("hash log"); return 1; }
+   }
    lib=dlopen(argv[1],RTLD_NOW); if(!lib){fprintf(stderr,"%s\n",dlerror());return 1;}
    LOAD(retro_set_environment); LOAD(retro_set_video_refresh); LOAD(retro_set_audio_sample); LOAD(retro_set_audio_sample_batch);
    LOAD(retro_set_input_poll); LOAD(retro_set_input_state); LOAD(retro_init); LOAD(retro_load_game); LOAD(retro_run); LOAD(retro_unload_game); LOAD(retro_deinit);
@@ -203,5 +231,8 @@ int main(int argc, char **argv)
          free(state);
       }
    }
-   p_retro_unload_game(); p_retro_deinit(); if(trace)fclose(trace); dlclose(lib); return 0;
+   p_retro_unload_game(); p_retro_deinit(); if(trace)fclose(trace);
+   if(hash_log)fclose(hash_log);
+   dlclose(lib);
+   return 0;
 }

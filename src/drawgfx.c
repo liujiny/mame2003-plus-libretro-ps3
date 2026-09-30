@@ -99,8 +99,8 @@ static void calc_penusage(struct GfxElement *gfx,int num)
 		{
 			for (x = 0;x < gfx->width/2;x++)
 			{
-				gfx->pen_usage[num] |= 1 << (dp[x] & 0x0f);
-				gfx->pen_usage[num] |= 1 << (dp[x] >> 4);
+				gfx->pen_usage[num] |= 1U << (dp[x] & 0x0f);
+				gfx->pen_usage[num] |= 1U << (dp[x] >> 4);
 			}
 			dp += gfx->line_modulo;
 		}
@@ -111,7 +111,7 @@ static void calc_penusage(struct GfxElement *gfx,int num)
 		{
 			for (x = 0;x < gfx->width;x++)
 			{
-				gfx->pen_usage[num] |= 1 << dp[x];
+				gfx->pen_usage[num] |= 1U << dp[x];
 			}
 			dp += gfx->line_modulo;
 		}

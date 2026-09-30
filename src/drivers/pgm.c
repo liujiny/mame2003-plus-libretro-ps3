@@ -220,6 +220,7 @@ Notes:
 */
 
 #include "driver.h"
+#include "includes/pgm.h"
 #include <time.h>
 #include "cpu/z80/z80.h"
 #include "sound/ics2115.h"
@@ -1323,9 +1324,15 @@ static struct GfxLayout pgm8_charlayout =
 	8,8,
 	RGN_FRAC(1,1),
 	4,
+#if PGM_LOW_MEMORY
+	{ GFX_RAW },
+	{ 0 },
+	{ 4*8 },
+#else
 	{ 0,1,2,3 },
 	{ 4, 0, 12, 8, 20,16,  28, 24 },
 	{ 0*32, 1*32, 2*32, 3*32, 4*32, 5*32, 6*32, 7*32 },
+#endif
 	8*32
 };
 
@@ -1334,6 +1341,11 @@ static struct GfxLayout pgm32_charlayout =
 	32,32,
 	RGN_FRAC(1,1),
 	5,
+#if PGM_LOW_MEMORY
+	{ GFX_RAW },
+	{ 0 },
+	{ 32*8 },
+#else
 	{ 3,4,5,6,7 },
 	{ 0  , 8 ,16 ,24 ,32 ,40 ,48 ,56 ,
 	  64 ,72 ,80 ,88 ,96 ,104,112,120,
@@ -1343,6 +1355,7 @@ static struct GfxLayout pgm32_charlayout =
 	  8*256, 9*256,10*256,11*256,12*256,13*256,14*256,15*256,
 	 16*256,17*256,18*256,19*256,20*256,21*256,22*256,23*256,
 	 24*256,25*256,26*256,27*256,28*256,29*256,30*256,31*256 },
+#endif
 	 32*256
 };
 
@@ -1505,12 +1518,19 @@ MACHINE_DRIVER_END
 /* This function expands the 32x32 5-bit data into a format which is easier to
    decode in MAME */
 
-static void expand_32x32x5bpp(void)
+static int expand_32x32x5bpp(void)
 {
 	data8_t *src    = memory_region       ( REGION_GFX1 );
 	data8_t *dst    = memory_region       ( REGION_GFX2 );
 	size_t  srcsize = memory_region_length( REGION_GFX1 );
 	int cnt, pix;
+
+	if (!src || !dst || !srcsize ||
+		memory_region_length(REGION_GFX2) < srcsize / 5 * 8)
+	{
+		log_cb(RETRO_LOG_ERROR, LOGPRE "PGM: missing or undersized tile region\n");
+		return 0;
+	}
 
 	for (cnt = 0; cnt < srcsize/5 ; cnt ++)
 	{
@@ -1523,6 +1543,7 @@ static void expand_32x32x5bpp(void)
 		pix =  ((src[3+5*cnt] >> 6)& 0x03) | ((src[4+5*cnt] << 2) & 0x1c);dst[6+8*cnt]=pix;
 		pix =  ((src[4+5*cnt] >> 3)& 0x1f );							  dst[7+8*cnt]=pix;
 	}
+	return 1;
 }
 
 /* This function expands the sprite colour data (in the A Roms) from 3 pixels
@@ -1530,13 +1551,22 @@ static void expand_32x32x5bpp(void)
 
 data8_t *pgm_sprite_a_region;
 size_t	pgm_sprite_a_region_allocate;
+size_t	pgm_sprite_a_region_size;
+int pgm_gfx_init_ok;
 
-static void expand_colourdata(void)
+static int expand_colourdata(void)
 {
 	data8_t *src    = memory_region       ( REGION_GFX3 );
 	size_t  srcsize = memory_region_length( REGION_GFX3 );
 	int cnt;
 	size_t	needed = srcsize / 2 * 3;
+	size_t allocated;
+
+	if (!src || !needed)
+	{
+		log_cb(RETRO_LOG_ERROR, LOGPRE "PGM: missing sprite colour ROM\n");
+		return 0;
+	}
 
 	/* work out how much ram we need to allocate to expand the sprites into
 	   and be able to mask the offset */
@@ -1544,8 +1574,16 @@ static void expand_colourdata(void)
 	while (pgm_sprite_a_region_allocate < needed)
 		pgm_sprite_a_region_allocate = pgm_sprite_a_region_allocate <<1;
 
-	pgm_sprite_a_region = auto_malloc (pgm_sprite_a_region_allocate);
-
+	pgm_sprite_a_region_size = needed;
+	allocated = PGM_LOW_MEMORY ? needed : pgm_sprite_a_region_allocate;
+	pgm_sprite_a_region = auto_malloc(allocated);
+	if (!pgm_sprite_a_region)
+	{
+		log_cb(RETRO_LOG_ERROR, LOGPRE
+			"PGM: unable to allocate %lu bytes for sprite colours (ROM %lu bytes)\n",
+			(unsigned long)allocated, (unsigned long)srcsize);
+		return 0;
+	}
 
 	for (cnt = 0 ; cnt < srcsize/2 ; cnt++)
 	{
@@ -1556,6 +1594,54 @@ static void expand_colourdata(void)
 		pgm_sprite_a_region[cnt*3+1] = (colpack >> 5 ) & 0x1f;
 		pgm_sprite_a_region[cnt*3+2] = (colpack >> 10) & 0x1f;
 	}
+	return 1;
+}
+
+static void pgm_init_graphics(void)
+{
+#if PGM_LOW_MEMORY
+	size_t bg_size = memory_region_length(REGION_GFX2);
+	int region;
+#endif
+
+	/* auto_malloc storage from a previous game has already been freed. */
+	pgm_gfx_init_ok = 0;
+	pgm_sprite_a_region = NULL;
+	pgm_sprite_a_region_allocate = 0;
+	pgm_sprite_a_region_size = 0;
+
+#if PGM_LOW_MEMORY
+	/* All PGM GFX2 regions are empty workspaces, not loaded ROMs. Do not
+	 * keep one alive alongside BOTH packed and expanded sprite colours. */
+	if (!bg_size)
+	{
+		log_cb(RETRO_LOG_ERROR, LOGPRE "PGM: missing background workspace\n");
+		return;
+	}
+	free_memory_region(REGION_GFX2);
+	if (!expand_colourdata())
+		return;
+	free_memory_region(REGION_GFX3);
+
+	/* Raw layouts reference these regions for the entire game. Neither
+	 * may be disposed after video/sound startup, or freed by freegfx(). */
+	if (new_memory_region(REGION_GFX2, bg_size, 0))
+	{
+		log_cb(RETRO_LOG_ERROR, LOGPRE
+			"PGM: unable to allocate %lu bytes for background pixels\n",
+			(unsigned long)bg_size);
+		return;
+	}
+	for (region = 0; region < MAX_MEMORY_REGIONS; region++)
+		if (Machine->memory_region[region].type == REGION_GFX1)
+			Machine->memory_region[region].flags &= ~ROMREGION_DISPOSE;
+	if (!expand_32x32x5bpp())
+		return;
+#else
+	if (!expand_32x32x5bpp() || !expand_colourdata())
+		return;
+#endif
+	pgm_gfx_init_ok = 1;
 }
 
 static void pgm_basic_init(void)
@@ -1563,8 +1649,7 @@ static void pgm_basic_init(void)
 	unsigned char *ROM = memory_region(REGION_CPU1);
 	cpu_setbank(1,&ROM[0x100000]);
 
-	expand_32x32x5bpp();
-	expand_colourdata();
+	pgm_init_graphics();
 }
 
 /* Oriental Legend INIT */
@@ -2534,8 +2619,7 @@ void install_asic27a_espgal(void)
 
 static void pgm_basic_init_nobank(void)
 {
-	expand_32x32x5bpp();
-	expand_colourdata();
+	pgm_init_graphics();
 }
 
 static DRIVER_INIT( ddp3 )
