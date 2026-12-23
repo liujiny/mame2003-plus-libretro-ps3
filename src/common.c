@@ -13,6 +13,9 @@
 #include <string/stdstring.h>
 #include "libretro-deps/libFLAC/include/FLAC/all.h"
 #include "log.h"
+#if defined(__PS3__) && defined(__PSL1GHT__)
+#include <rsx/rsx.h>
+#endif
 /*#define LOG_LOAD */
 
 
@@ -650,6 +653,54 @@ size_t memory_region_length(int num)
 	region
 -------------------------------------------------*/
 
+#if defined(__PS3__) && defined(__PSL1GHT__)
+static UINT8 region_in_vram[MAX_MEMORY_REGIONS];
+
+static void *ps3_alloc_region_mem(int slot, int type, size_t length, UINT32 flags)
+{
+	void *ptr = NULL;
+	region_in_vram[slot] = 0;
+
+	/*
+	 * Keep <= 16 MiB regions in cacheable XDR RAM for fast decodegfx/decrypt,
+	 * and place >= 16 MiB temporary DISPOSE regions (e.g. 24 MiB PGM GFX3)
+	 * in RSX VRAM so large expanded buffers (36+ MiB) still fit in XDR.
+	 */
+	if (length >= (16u << 20) && (flags & ROMREGION_DISPOSEMASK) == ROMREGION_DISPOSE)
+	{
+		ptr = rsxMemalign(128, length);
+		if (ptr != NULL)
+		{
+			region_in_vram[slot] = 1;
+			return ptr;
+		}
+	}
+
+	ptr = malloc(length);
+	if (ptr == NULL && length >= (2u << 20) &&
+		(type >= REGION_GFX1 || (flags & ROMREGION_DISPOSEMASK) == ROMREGION_DISPOSE))
+	{
+		ptr = rsxMemalign(128, length);
+		if (ptr != NULL)
+			region_in_vram[slot] = 1;
+	}
+	return ptr;
+}
+
+static void ps3_free_region_mem(int slot)
+{
+	if (region_in_vram[slot])
+	{
+		rsxFree(Machine->memory_region[slot].base);
+		region_in_vram[slot] = 0;
+	}
+	else
+	{
+		free(Machine->memory_region[slot].base);
+	}
+}
+#endif
+
 int new_memory_region(int num, size_t length, UINT32 flags)
 {
     int i;
@@ -657,7 +708,11 @@ int new_memory_region(int num, size_t length, UINT32 flags)
     if (num < MAX_MEMORY_REGIONS)
     {
         Machine->memory_region[num].length = length;
+#if defined(__PS3__) && defined(__PSL1GHT__)
+        Machine->memory_region[num].base = ps3_alloc_region_mem(num, num, length, flags);
+#else
         Machine->memory_region[num].base = malloc(length);
+#endif
         return (Machine->memory_region[num].base == NULL) ? 1 : 0;
     }
     else
@@ -669,7 +724,11 @@ int new_memory_region(int num, size_t length, UINT32 flags)
                 Machine->memory_region[i].length = length;
                 Machine->memory_region[i].type = num;
                 Machine->memory_region[i].flags = flags;
+#if defined(__PS3__) && defined(__PSL1GHT__)
+                Machine->memory_region[i].base = ps3_alloc_region_mem(i, num, length, flags);
+#else
                 Machine->memory_region[i].base = malloc(length);
+#endif
                 return (Machine->memory_region[i].base == NULL) ? 1 : 0;
             }
         }
@@ -689,7 +748,11 @@ void free_memory_region(int num)
 
 	if (num < MAX_MEMORY_REGIONS)
 	{
+#if defined(__PS3__) && defined(__PSL1GHT__)
+		ps3_free_region_mem(num);
+#else
 		free(Machine->memory_region[num].base);
+#endif
 		memset(&Machine->memory_region[num], 0, sizeof(Machine->memory_region[num]));
 	}
 	else
@@ -698,7 +761,11 @@ void free_memory_region(int num)
 		{
 			if (Machine->memory_region[i].type == num)
 			{
+#if defined(__PS3__) && defined(__PSL1GHT__)
+				ps3_free_region_mem(i);
+#else
 				free(Machine->memory_region[i].base);
+#endif
 				memset(&Machine->memory_region[i], 0, sizeof(Machine->memory_region[i]));
 				return;
 			}

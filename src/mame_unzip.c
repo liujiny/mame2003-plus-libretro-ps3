@@ -15,7 +15,11 @@ int	gUnzipQuiet = 0;		/* flag controls error messages */
 #define ERROR_FILESYSTEM "Your filesystem seems to be corrupt, please check it"
 #define ERROR_UNSUPPORTED "The format of this zipfile is not supported, please recompress it"
 
+#ifdef __PS3__
+#define INFLATE_INPUT_BUFFER_MAX 262144
+#else
 #define INFLATE_INPUT_BUFFER_MAX 16384
+#endif
 #ifndef MIN
 #define MIN(x,y) ((x)<(y)?(x):(y))
 #endif

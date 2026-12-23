@@ -1585,14 +1585,46 @@ static int expand_colourdata(void)
 		return 0;
 	}
 
-	for (cnt = 0 ; cnt < srcsize/2 ; cnt++)
 	{
-		data16_t colpack;
-
-		colpack = ((src[cnt*2]) | (src[cnt*2+1] << 8));
-		pgm_sprite_a_region[cnt*3+0] = (colpack >> 0 ) & 0x1f;
-		pgm_sprite_a_region[cnt*3+1] = (colpack >> 5 ) & 0x1f;
-		pgm_sprite_a_region[cnt*3+2] = (colpack >> 10) & 0x1f;
+		UINT64 stage_u64[512];
+		data8_t *stage = (data8_t *)stage_u64;
+		size_t off = 0;
+		size_t out_idx = 0;
+		while (off < srcsize)
+		{
+			size_t chunk = srcsize - off;
+			if (chunk > sizeof(stage_u64)) chunk = sizeof(stage_u64);
+			if ((((uintptr_t)(src + off)) & 7) == 0 && (chunk & 63) == 0)
+			{
+				const UINT64 *s64 = (const UINT64 *)(src + off);
+				size_t n64 = chunk >> 6;
+				size_t i;
+				for (i = 0; i < n64; i++)
+				{
+					UINT64 a0 = s64[i * 8 + 0], a1 = s64[i * 8 + 1];
+					UINT64 a2 = s64[i * 8 + 2], a3 = s64[i * 8 + 3];
+					UINT64 a4 = s64[i * 8 + 4], a5 = s64[i * 8 + 5];
+					UINT64 a6 = s64[i * 8 + 6], a7 = s64[i * 8 + 7];
+					stage_u64[i * 8 + 0] = a0; stage_u64[i * 8 + 1] = a1;
+					stage_u64[i * 8 + 2] = a2; stage_u64[i * 8 + 3] = a3;
+					stage_u64[i * 8 + 4] = a4; stage_u64[i * 8 + 5] = a5;
+					stage_u64[i * 8 + 6] = a6; stage_u64[i * 8 + 7] = a7;
+				}
+			}
+			else
+			{
+				memcpy(stage, src + off, chunk);
+			}
+			for (cnt = 0; cnt < (int)(chunk / 2); cnt++)
+			{
+				data16_t colpack = (data16_t)(stage[cnt * 2] | (stage[cnt * 2 + 1] << 8));
+				pgm_sprite_a_region[out_idx + 0] = (colpack >> 0 ) & 0x1f;
+				pgm_sprite_a_region[out_idx + 1] = (colpack >> 5 ) & 0x1f;
+				pgm_sprite_a_region[out_idx + 2] = (colpack >> 10) & 0x1f;
+				out_idx += 3;
+			}
+			off += chunk;
+		}
 	}
 	return 1;
 }
