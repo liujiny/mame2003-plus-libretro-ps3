@@ -69,7 +69,7 @@ UINT32	CD_actual_size;			/* used by "calcactualsize" and "getactualsize"*/
 
 /******************************************************************/
 
-sect_t	CD_sect[CDB_SECT_NUM];	/* sector buffer*/
+sect_t	*CD_sect = NULL;	/* sector buffer*/
 part_t	CD_part[CDB_SEL_NUM];	/* buffer partitions*/
 filt_t	CD_filt[CDB_SEL_NUM];	/* filters*/
 UINT32	CD_free_space;		/* free space in sector units*/
@@ -293,6 +293,9 @@ UINT32 cdb_make_room(UINT32 pn){
 	/* finds the first available free sector and*/
 	/* allocates it for use by the curent CDROM play*/
 	/* operation.*/
+
+	if (!CD_sect)
+		return 0;
 
 	for(i = 0; i < 200; i++){
 

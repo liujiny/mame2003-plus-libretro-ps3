@@ -183,19 +183,19 @@ static UINT16 *m_p_p_vram[ 1024 ];
 static UINT16 m_p_n_redshade[ MAX_LEVEL * MAX_SHADE ];
 static UINT16 m_p_n_greenshade[ MAX_LEVEL * MAX_SHADE ];
 static UINT16 m_p_n_blueshade[ MAX_LEVEL * MAX_SHADE ];
-static UINT16 m_p_n_redlevel[ 0x10000 ];
-static UINT16 m_p_n_greenlevel[ 0x10000 ];
-static UINT16 m_p_n_bluelevel[ 0x10000 ];
+static UINT16 *m_p_n_redlevel;
+static UINT16 *m_p_n_greenlevel;
+static UINT16 *m_p_n_bluelevel;
 
 static UINT16 m_p_n_f025[ MAX_LEVEL * MAX_SHADE ];
 static UINT16 m_p_n_f05[ MAX_LEVEL * MAX_SHADE ];
 static UINT16 m_p_n_f1[ MAX_LEVEL * MAX_SHADE ];
-static UINT16 m_p_n_redb05[ 0x10000 ];
-static UINT16 m_p_n_greenb05[ 0x10000 ];
-static UINT16 m_p_n_blueb05[ 0x10000 ];
-static UINT16 m_p_n_redb1[ 0x10000 ];
-static UINT16 m_p_n_greenb1[ 0x10000 ];
-static UINT16 m_p_n_blueb1[ 0x10000 ];
+static UINT16 *m_p_n_redb05;
+static UINT16 *m_p_n_greenb05;
+static UINT16 *m_p_n_blueb05;
+static UINT16 *m_p_n_redb1;
+static UINT16 *m_p_n_greenb1;
+static UINT16 *m_p_n_blueb1;
 static UINT16 m_p_n_redaddtrans[ MAX_LEVEL * MAX_LEVEL ];
 static UINT16 m_p_n_greenaddtrans[ MAX_LEVEL * MAX_LEVEL ];
 static UINT16 m_p_n_blueaddtrans[ MAX_LEVEL * MAX_LEVEL ];
@@ -497,6 +497,22 @@ static int psx_gpu_init( int n_width, int n_height )
 	if( m_p_vram == NULL )
 	{
 		return 1;
+	}
+	{
+		UINT16 *lut_block = (UINT16 *)auto_malloc( 9 * 0x10000 * sizeof( UINT16 ) );
+		if( lut_block == NULL )
+		{
+			return 1;
+		}
+		m_p_n_redlevel   = lut_block + 0 * 0x10000;
+		m_p_n_greenlevel = lut_block + 1 * 0x10000;
+		m_p_n_bluelevel  = lut_block + 2 * 0x10000;
+		m_p_n_redb05     = lut_block + 3 * 0x10000;
+		m_p_n_greenb05   = lut_block + 4 * 0x10000;
+		m_p_n_blueb05    = lut_block + 5 * 0x10000;
+		m_p_n_redb1      = lut_block + 6 * 0x10000;
+		m_p_n_greenb1    = lut_block + 7 * 0x10000;
+		m_p_n_blueb1     = lut_block + 8 * 0x10000;
 	}
 	memset( m_p_vram, 0x00, m_n_vram_size * 2 );
 

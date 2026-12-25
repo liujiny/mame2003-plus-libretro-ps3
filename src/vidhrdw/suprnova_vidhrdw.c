@@ -20,8 +20,8 @@ Tilemap flip flags were reversed
 extern data32_t *skns_tilemapA_ram, *skns_tilemapB_ram, *skns_v3slc_ram;
 extern data32_t *skns_palette_ram, *skns_v3t_ram, *skns_main_ram, *skns_cache_ram;
 extern data32_t *skns_pal_regs, *skns_v3_regs, *skns_spc_regs;
-extern data32_t skns_v3t_dirty[0x4000]; /* allocate this elsewhere? */
-extern data32_t skns_v3t_4bppdirty[0x8000]; /* allocate this elsewhere? */
+extern data32_t *skns_v3t_dirty;
+extern data32_t *skns_v3t_4bppdirty;
 extern int skns_v3t_somedirty,skns_v3t_4bpp_somedirty;
 
 void skns_palette_update(void);
@@ -636,6 +636,13 @@ WRITE32_HANDLER ( skns_v3_regs_w )
 
 VIDEO_START(skns)
 {
+	skns_v3t_dirty = (data32_t *)auto_malloc(0x4000 * sizeof(data32_t));
+	skns_v3t_4bppdirty = (data32_t *)auto_malloc(0x8000 * sizeof(data32_t));
+	if (!skns_v3t_dirty || !skns_v3t_4bppdirty)
+		return 1;
+	memset(skns_v3t_dirty, 0, 0x4000 * sizeof(data32_t));
+	memset(skns_v3t_4bppdirty, 0, 0x8000 * sizeof(data32_t));
+
 	skns_tilemap_A = tilemap_create(get_tilemap_A_tile_info,tilemap_scan_rows,TILEMAP_TRANSPARENT,16,16,64, 64);
 		tilemap_set_transparent_pen(skns_tilemap_A,0);
 

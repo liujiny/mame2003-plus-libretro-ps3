@@ -187,8 +187,8 @@ data32_t *skns_tilemapA_ram, *skns_tilemapB_ram, *skns_v3slc_ram;
 data32_t *skns_palette_ram, *skns_v3t_ram, *skns_main_ram, *skns_cache_ram;
 data32_t *skns_pal_regs, *skns_v3_regs, *skns_spc_regs;
 
-data32_t skns_v3t_dirty[0x4000]; /* allocate this elsewhere?*/
-data32_t skns_v3t_4bppdirty[0x8000]; /* allocate this elsewhere?*/
+data32_t *skns_v3t_dirty;
+data32_t *skns_v3t_4bppdirty;
 int skns_v3t_somedirty,skns_v3t_4bpp_somedirty;
 
 static UINT8 bright_spc_b=0x00, bright_spc_g=0x00, bright_spc_r=0x00;
@@ -940,9 +940,11 @@ static WRITE32_HANDLER( skns_v3t_w )
 
 	COMBINE_DATA(&skns_v3t_ram[offset]);
 
-	skns_v3t_dirty[offset/0x40] = 1;
+	if (skns_v3t_dirty)
+		skns_v3t_dirty[offset/0x40] = 1;
 	skns_v3t_somedirty = 1;
-	skns_v3t_4bppdirty[offset/0x20] = 1;
+	if (skns_v3t_4bppdirty)
+		skns_v3t_4bppdirty[offset/0x20] = 1;
 	skns_v3t_4bpp_somedirty = 1;
 
 	data = skns_v3t_ram[offset];

@@ -190,7 +190,7 @@ static void CD_refresh_timer(int param)
 	/*timer_adjust(CD_refresh, CD_period, 0, CD_period);*/
 }
 
-data32_t cdregister[0x9ffff];
+data32_t *cdregister;
 
 int DectoBCD(int num)
 {
@@ -272,16 +272,20 @@ void cdb_reset(void){
 
 	CD_trans_type	= -1; /* no transfer done*/
 
-	for(i = 0; i < CDB_SECT_NUM; i++){
+	CD_sect = auto_malloc(CDB_SECT_NUM * sizeof(sect_t));
+	if (CD_sect)
+	{
+		for(i = 0; i < CDB_SECT_NUM; i++){
 
-		CD_sect[i].size		= 0;
-		CD_sect[i].fad		= 0x00ffffff;
-		CD_sect[i].fid		= 0;
-		CD_sect[i].chan		= 0;
-		CD_sect[i].sub		= 0;
-		CD_sect[i].cod		= 0;
+			CD_sect[i].size		= 0;
+			CD_sect[i].fad		= 0x00ffffff;
+			CD_sect[i].fid		= 0;
+			CD_sect[i].chan		= 0;
+			CD_sect[i].sub		= 0;
+			CD_sect[i].cod		= 0;
 
-		memset(&CD_sect[i].data, 0xff, 2352);
+			memset(&CD_sect[i].data, 0xff, 2352);
+		}
 	}
 
 	for(i = 0; i < CDB_SEL_NUM; i++){
@@ -1145,8 +1149,11 @@ void do_cd_command(void){
 
 				CD_actual_size = 0;
 
-				for(ii = sp; ii < (sp+sn); ii++)
-					CD_actual_size += CD_sect[ii].size;
+				if (CD_sect)
+				{
+					for(ii = sp; ii < (sp+sn); ii++)
+						CD_actual_size += CD_sect[ii].size;
+				}
 
 				CD_actual_size = (CD_actual_size + 1) >> 1;
 
@@ -1633,7 +1640,7 @@ static READ32_HANDLER ( cdregister_r ){
 			return 0xffff0000 | 0xffff;
 	}
 
-	return cdregister[offset];
+	return cdregister ? cdregister[offset] : 0;
 
 	/*return 0xffff0000;*/
 }
@@ -1676,7 +1683,8 @@ static WRITE32_HANDLER ( cdregister_w ){
 
 	}
 
-	cdregister[offset]=data;
+	if (cdregister)
+		cdregister[offset]=data;
 }
 
 
@@ -3536,8 +3544,10 @@ DRIVER_INIT ( stv )
 
 	stv_workram_h = auto_malloc (0x100000);
 	stv_workram_l = auto_malloc (0x100000);
-	stv_workram_l = auto_malloc (0x100000);
 	stv_backupram = auto_malloc (0x10000);
+	cdregister = auto_malloc (0x9ffff * sizeof(data32_t));
+	if (cdregister)
+		memset(cdregister, 0, 0x9ffff * sizeof(data32_t));
 
 	cpu_setbank(3,&stv_workram_h[0x000000]);
 	cpu_setbank(4,&stv_workram_l[0x000000]);

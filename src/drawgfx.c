@@ -80,6 +80,42 @@ void alpha_init(void)
 	alpha_set_level(255);
 }
 
+static UINT8 *unpack_packed_gfx_tile(const struct GfxElement *gfx, unsigned int code,
+	UINT8 *stack_buf, size_t stack_buf_size, int *needs_free)
+{
+	size_t w = (size_t)gfx->width;
+	size_t h = (size_t)gfx->height;
+	size_t total = w * h;
+	UINT8 *dst = stack_buf;
+	const UINT8 *src = gfx->gfxdata + code * gfx->char_modulo;
+	size_t y, x;
+
+	*needs_free = 0;
+	if (total > stack_buf_size)
+	{
+		dst = (UINT8 *)malloc(total);
+		if (!dst)
+			return NULL;
+		*needs_free = 1;
+	}
+
+	for (y = 0; y < h; y++)
+	{
+		const UINT8 *s = src + y * gfx->line_modulo;
+		UINT8 *d = dst + y * w;
+		for (x = 0; x + 1 < w; x += 2)
+		{
+			UINT8 b = *s++;
+			d[x]     = b & 0x0f;
+			d[x + 1] = b >> 4;
+		}
+		if (w & 1)
+			d[w - 1] = (*s) & 0x0f;
+	}
+
+	return dst;
+}
+
 
 static void calc_penusage(struct GfxElement *gfx,int num)
 {
@@ -921,7 +957,7 @@ void pdrawgfx(struct mame_bitmap *dest,const struct GfxElement *gfx,
 		const struct rectangle *clip,int transparency,int transparent_color,UINT32 priority_mask)
 {
 	profiler_mark(PROFILER_DRAWGFX);
-	common_drawgfx(dest,gfx,code,color,flipx,flipy,sx,sy,clip,transparency,transparent_color,priority_bitmap,priority_mask | (1<<31));
+	common_drawgfx(dest,gfx,code,color,flipx,flipy,sx,sy,clip,transparency,transparent_color,priority_bitmap,priority_mask | (1U<<31));
 	profiler_mark(PROFILER_END);
 }
 
@@ -1354,6 +1390,10 @@ static INLINE void common_drawgfxzoom( struct mame_bitmap *dest_bmp,const struct
 {
 	struct rectangle myclip;
 	int alphapen = 0;
+	UINT8 unpacked_stack[1024];
+	struct GfxElement unpacked_gfx;
+	UINT8 *unpacked_buf = NULL;
+	int unpacked_free = 0;
 
 	UINT8 ah, al;
 
@@ -1392,6 +1432,25 @@ static INLINE void common_drawgfxzoom( struct mame_bitmap *dest_bmp,const struct
 
 	if (transparency == TRANSPARENCY_COLOR)
 		transparent_color = Machine->pens[transparent_color];
+
+	/* Unconditionally unpack GFX_PACKED tiles once for zoomed rendering:
+	 * 32-bit zoom has no native GFX_PACKED paths, 8/15/16-bit zoom omits most
+	 * transparency modes, and the legacy native packed NONE/PEN zoom paths
+	 * mis-handle priority/nibble stepping. Unpacking the single tile once into
+	 * the stack buffer avoids all per-pixel nibble logic in the zoom loops. */
+	if (gfx && (gfx->flags & GFX_PACKED))
+	{
+		unsigned int tile_code = code % gfx->total_elements;
+		unpacked_buf = unpack_packed_gfx_tile(gfx, tile_code, unpacked_stack, sizeof(unpacked_stack), &unpacked_free);
+		if (!unpacked_buf)
+			return;
+		unpacked_gfx = *gfx;
+		unpacked_gfx.gfxdata = unpacked_buf;
+		unpacked_gfx.line_modulo = gfx->width;
+		unpacked_gfx.char_modulo = 0;
+		unpacked_gfx.flags &= ~GFX_PACKED;
+		gfx = &unpacked_gfx;
+	}
 
 
 	/*
@@ -3434,6 +3493,9 @@ static INLINE void common_drawgfxzoom( struct mame_bitmap *dest_bmp,const struct
 			}
 		}
 	}
+
+	if (unpacked_free)
+		free(unpacked_buf);
 }
 
 void drawgfxzoom( struct mame_bitmap *dest_bmp,const struct GfxElement *gfx,
@@ -3453,7 +3515,7 @@ void pdrawgfxzoom( struct mame_bitmap *dest_bmp,const struct GfxElement *gfx,
 {
 	profiler_mark(PROFILER_DRAWGFX);
 	common_drawgfxzoom(dest_bmp,gfx,code,color,flipx,flipy,sx,sy,
-			clip,transparency,transparent_color,scalex,scaley,priority_bitmap,priority_mask | (1<<31));
+			clip,transparency,transparent_color,scalex,scaley,priority_bitmap,priority_mask | (1U<<31));
 	profiler_mark(PROFILER_END);
 }
 
@@ -5173,6 +5235,9 @@ DECLARE(drawgfx_core,(
 		int dm = ((DATA_TYPE *)dest->line[1])-((DATA_TYPE *)dest->line[0]);	/* dest modulo */
 		const pen_t *paldata = &gfx->colortable[gfx->color_granularity * color];
 		UINT8 *pribuf = (pri_buffer) ? ((UINT8 *)pri_buffer->line[sy]) + sx : NULL;
+		UINT8 unpacked_stack[1024];
+		UINT8 *unpacked_buf = NULL;
+		int unpacked_free = 0;
 
 		/* optimizations for 1:1 mapping */
 		if (Machine->drv->color_table_len == 0 &&
@@ -5199,6 +5264,23 @@ DECLARE(drawgfx_core,(
 					color = paldata - Machine->remapped_colortable;
 					break;
 			}
+		}
+
+		/* Native 4toN blockmove paths only cover NONE, PEN, and COLOR.
+		 * Unpack packed 4bpp tiles before dispatching to 8toN_* for PENS,
+		 * PEN_TABLE, BLEND_RAW, and ALPHA* modes. */
+		if ((gfx->flags & GFX_PACKED) &&
+			transparency != TRANSPARENCY_NONE &&
+			transparency != TRANSPARENCY_NONE_RAW &&
+			transparency != TRANSPARENCY_PEN &&
+			transparency != TRANSPARENCY_PEN_RAW &&
+			transparency != TRANSPARENCY_COLOR)
+		{
+			unpacked_buf = unpack_packed_gfx_tile(gfx, code, unpacked_stack, sizeof(unpacked_stack), &unpacked_free);
+			if (!unpacked_buf)
+				return;
+			sd = unpacked_buf;
+			sm = sw;
 		}
 
 		switch (transparency)
@@ -5351,6 +5433,9 @@ DECLARE(drawgfx_core,(
 					usrintf_showmessage("drawgfx pen mode not supported");
 				break;
 		}
+
+		if (unpacked_free)
+			free(unpacked_buf);
 	}
 })
 

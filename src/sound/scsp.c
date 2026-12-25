@@ -41,8 +41,8 @@ static data8_t MidiW=0,MidiR=0;
 static data32_t FNS_Table[0x400];
 
 static float SDLT[8]={-1000000.0,-36.0,-30.0,-24.0,-18.0,-12.0,-6.0,0.0};
-static int LPANTABLE[0x10000];
-static int RPANTABLE[0x10000];
+static int *LPANTABLE;
+static int *RPANTABLE;
 
 static int TimPris[3];
 static int TimCnt[3];
@@ -370,9 +370,14 @@ static void SCSP_StopSlot(struct _SLOT *slot,int keyoff)
 
 #define SCSP_LOG2(n) (log((float) n)/log((float) 2))
 
-static void SCSP_Init(int n, struct SCSPinterface *intf)
+static int SCSP_Init(int n, struct SCSPinterface *intf)
 {
 	int i;
+
+	LPANTABLE = (int *)auto_malloc(0x10000 * sizeof(int));
+	RPANTABLE = (int *)auto_malloc(0x10000 * sizeof(int));
+	if (!LPANTABLE || !RPANTABLE)
+		return 1;
 
 	IrqTimA = IrqTimBC = IrqMidi = 0;
 	MidiR=MidiW=0;
@@ -484,6 +489,7 @@ static void SCSP_Init(int n, struct SCSPinterface *intf)
 	TimCnt[0] = 0xffff;
 	TimCnt[1] = 0xffff;
 	TimCnt[2] = 0xffff;
+	return 0;
 }
 
 static void SCSP_UpdateSlotReg(int s,int r)
@@ -970,7 +976,8 @@ int SCSP_sh_start(const struct MachineSound *msound)
 	intf = msound->sound_interface;
 
 	/* init the emulation*/
-	SCSP_Init(MAX_SCSP, intf);
+	if (SCSP_Init(MAX_SCSP, intf))
+		return 1;
 
 	/* set up the IRQ callbacks*/
 	for (i = 0; i < intf->num; i++)

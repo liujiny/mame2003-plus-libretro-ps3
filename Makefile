@@ -452,7 +452,7 @@ else ifneq (,$(filter $(platform), ps3 psl1ght))
 	# 64 KiB PPU TOC when this archive is linked into RetroArch.
 	PLATCFLAGS += -D__PS3__ -D__ppc__ -D__POWERPC__ -mminimal-toc
 	ifeq ($(platform), psl1ght)
-		PLATCFLAGS += -D__PSL1GHT__ -I$(PS3DEV)/ppu/include
+		PLATCFLAGS += -D__PSL1GHT__ -I$(PS3DEV)/ppu/include -fno-asynchronous-unwind-tables -fno-unwind-tables
 	endif
 	STATIC_LINKING = 1
 	SPLIT_UP_LINK=1

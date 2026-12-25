@@ -3,7 +3,7 @@
 static int counter,vector_reg,imr_status;
 static data16_t es5510_dsp_ram[0x200];
 static data32_t	es5510_gpr[0xc0];
-static data32_t   es5510_dram[1<<16];
+static data32_t   *es5510_dram;
 static data32_t   es5510_dol_latch;
 static data32_t   es5510_dil_latch;
 static data32_t   es5510_dadr_latch;
@@ -88,6 +88,7 @@ static void timer_callback(int param)
 
 void f3_68681_reset(void)
 {
+	es5510_dram = NULL;
 	timer_68681 = timer_alloc(timer_callback);
 }
 
@@ -278,11 +279,20 @@ WRITE16_HANDLER(ridingf_dsp_w)
 		case 0x0f:
 			es5510_dadr_latch=(es5510_dadr_latch&0x00ffff)|((data&0xff)<<16);
 
-            if(es5510_ram_sel)
-                es5510_dil_latch = es5510_dram[es5510_dadr_latch&(1<<16)-2];
-            else
-                es5510_dram[es5510_dadr_latch&(1<<16)-2] = es5510_dol_latch;
-            break;
+			if (!es5510_dram)
+			{
+				es5510_dram = (data32_t *)auto_malloc((1 << 16) * sizeof(data32_t));
+				if (es5510_dram)
+					memset(es5510_dram, 0, (1 << 16) * sizeof(data32_t));
+			}
+			if (es5510_dram)
+			{
+				if(es5510_ram_sel)
+					es5510_dil_latch = es5510_dram[es5510_dadr_latch&((1<<16)-2)];
+				else
+					es5510_dram[es5510_dadr_latch&((1<<16)-2)] = es5510_dol_latch;
+			}
+			break;
 
 		case 0x10: es5510_dadr_latch=(es5510_dadr_latch&0xff00ff)|((data&0xff)<< 8); break;
 		case 0x11: es5510_dadr_latch=(es5510_dadr_latch&0xffff00)|((data&0xff)<< 0); break;

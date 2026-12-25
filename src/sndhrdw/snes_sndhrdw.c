@@ -45,7 +45,6 @@ static struct
 		UINT8  envx;
 		UINT8  outx;
 		UINT8  key;
-		INT16  sample[65536];
 		INT16  prevnyb[2];
 		UINT8  loop;
 		UINT16 length;

@@ -33,6 +33,8 @@ unsigned video_stride_in, video_stride_out;
 bool video_flip_x, video_flip_y, video_swap_xy;
 bool video_hw_transpose;
 const rgb_t *video_palette;
+static uint16_t *video_palette_565;
+static bool video_palette_565_valid;
 uint16_t *video_buffer;
 
 /* Possible pixel conversions (see corresponding function far below) */
@@ -248,6 +250,19 @@ int osd_create_display(
          return 1;
    }
 
+   video_palette_565 = NULL;
+   video_palette_565_valid = false;
+   if (video_conversion_type == VCT_PALTO565)
+   {
+      video_palette_565 = (uint16_t *)calloc(65536, sizeof(uint16_t));
+      if (!video_palette_565)
+      {
+         free(video_buffer);
+         video_buffer = NULL;
+         return 1;
+      }
+   }
+
    return 0;
 }
 
@@ -255,6 +270,35 @@ void osd_close_display(void)
 {
    free(video_buffer);
    video_buffer = NULL;
+   free(video_palette_565);
+   video_palette_565 = NULL;
+   video_palette_565_valid = false;
+}
+
+static INLINE uint16_t rgb32_to_rgb565(uint32_t color)
+{
+   return (uint16_t)(((color & 0x00F80000) >> 8) | /* red */
+                     ((color & 0x0000FC00) >> 5) | /* green */
+                     ((color & 0x000000F8) >> 3)); /* blue */
+}
+
+static void mame2003_update_palette_565(const struct mame_display *display)
+{
+   unsigned i, entries;
+   const rgb_t *pal;
+   uint16_t *lut = video_palette_565;
+
+   if (!lut || !display->game_palette)
+      return;
+
+   pal = display->game_palette;
+   entries = display->game_palette_entries;
+   if (entries > 65536)
+      entries = 65536;
+
+   for (i = 0; i < entries; i++)
+      lut[i] = rgb32_to_rgb565(pal[i]);
+   video_palette_565_valid = true;
 }
 
 static INLINE void pix_convert_pass8888(uint32_t *from, uint32_t *to)
@@ -274,10 +318,7 @@ static INLINE void pix_convert_passpal(uint16_t *from, uint32_t *to)
 
 static INLINE void pix_convert_palto565(uint16_t *from, uint16_t *to)
 {
-   const uint32_t color = video_palette[*from];
-   *to = (color & 0x00F80000) >> 8 | /* red */
-         (color & 0x0000FC00) >> 5 | /* green */
-         (color & 0x000000F8) >> 3;  /* blue */
+   *to = video_palette_565[*from];
 }
 
 static void frame_convert(struct mame_display *display)
@@ -363,7 +404,34 @@ static void frame_convert(struct mame_display *display)
          CONVERT(pix_convert_passpal, uint16_t, uint32_t);
          break;
       case VCT_PALTO565:
-         CONVERT(pix_convert_palto565, uint16_t, uint16_t);
+         if (!video_swap_xy && !flip_x)
+         {
+            const uint16_t *lut = video_palette_565;
+            const uint16_t *in = ((const uint16_t *)input) + x0 + (!flip_y ? y0 * pitch : y1 * pitch);
+            uint16_t *out = (uint16_t *)output;
+            signed skip = -w + (!flip_y ? pitch : -pitch);
+            int w4 = w & ~3;
+            for (y = 0; y < h; y++)
+            {
+               for (x = 0; x < w4; x += 4)
+               {
+                  uint16_t p0 = in[0], p1 = in[1], p2 = in[2], p3 = in[3];
+                  out[0] = lut[p0];
+                  out[1] = lut[p1];
+                  out[2] = lut[p2];
+                  out[3] = lut[p3];
+                  in += 4;
+                  out += 4;
+               }
+               for (; x < w; x++)
+                  *out++ = lut[*in++];
+               in += skip;
+            }
+         }
+         else
+         {
+            CONVERT(pix_convert_palto565, uint16_t, uint16_t);
+         }
          break;
    }
 }
@@ -445,7 +513,16 @@ void osd_update_video_and_audio(struct mame_display *display)
 
       /* Update the palette */
       if (display->changed_flags & GAME_PALETTE_CHANGED)
+      {
          video_palette = display->game_palette;
+         if (video_conversion_type == VCT_PALTO565)
+            mame2003_update_palette_565(display);
+      }
+      else if (video_conversion_type == VCT_PALTO565 && !video_palette_565_valid && display->game_palette)
+      {
+         video_palette = display->game_palette;
+         mame2003_update_palette_565(display);
+      }
 
       /* Update the game bitmap */
       if (video_cb)
