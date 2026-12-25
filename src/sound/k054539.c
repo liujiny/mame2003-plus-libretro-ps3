@@ -198,6 +198,13 @@ static void K054539_update(int chip, INT16 **buffer, int length)
 			rbvol= K054539_chips.voltab[bval] * gain / 2;
 			if (rbvol > VOL_CAP) rbvol = VOL_CAP;
 
+			/* Pre-convert channel gains to Q15 fixed-point once per channel to avoid
+			 * 3x int->double->int Load-Hit-Store stalls per sample on Cell PPU. */
+			{
+				INT32 lvol_q15  = (INT32)(lvol  * 32768.0 + 0.5);
+				INT32 rvol_q15  = (INT32)(rvol  * 32768.0 + 0.5);
+				INT32 rbvol_q15 = (INT32)(rbvol * 32768.0 + 0.5);
+
 /*
 	INT x FLOAT could be interpreted as INT x (int)FLOAT instead of (float)INT x FLOAT on some compilers
 	causing precision loss. (rdelta - 0x2000) wraps around on zero reverb and the scale factor should
@@ -236,9 +243,9 @@ static void K054539_update(int chip, INT16 **buffer, int length)
 
 #define UPDATE_CHANNELS																	\
 			do {																		\
-				*bufl++ += (INT16)(cur_val*lvol);										\
-				*bufr++ += (INT16)(cur_val*rvol);										\
-				*revb++ += (INT16)(cur_val*rbvol);										\
+				*bufl++ += (INT16)((cur_val * lvol_q15) >> 15);							\
+				*bufr++ += (INT16)((cur_val * rvol_q15) >> 15);							\
+				*revb++ += (INT16)((cur_val * rbvol_q15) >> 15);						\
 			} while(0)
 
 			switch(base2[0] & 0xc) {
@@ -356,6 +363,7 @@ static void K054539_update(int chip, INT16 **buffer, int length)
 
 			if(revb > rev_max)
 				rev_max = revb;
+			}
 		}
 
 	while(rev_max >= rev_top) {

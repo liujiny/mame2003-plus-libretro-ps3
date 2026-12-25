@@ -250,23 +250,177 @@ void K053936GP_set_cliprect(int chip, int minx, int maxx, int miny, int maxy)
 extern int video_start_gaiapols(void);
 extern int ps3_gaiapolis_roz_colorbase(void);
 
-static INLINE UINT16 ps3_gaiapolis_roz_pixel_fast(int x, int y,
+static void ps3_gaiapolis_copyroz32clip(
+		UINT32 *dst_base, int dst_pitch, int tx, int ty,
+		int startx, int starty, int incxx, int incxy, int incyx, int incyy,
+		int src_minx, int src_maxx, int src_miny_raw, int src_maxy_raw, int need_clip,
+		int cmask, int blend,
+		const UINT32 *pal_base, const UINT8 *esi, const UINT8 *edi,
 		const struct GfxElement *gfx, const UINT8 *rom, int colorbase)
 {
-	int tile = (y >> 4) * 512 + (x >> 4);
-	int code = (rom[0x60000 + tile] | ((rom[0x20000 + tile] & 63) << 8)) % gfx->total_elements;
-	int color = (rom[tile >> 1] >> ((tile & 1) ? 0 : 4)) & 15;
-	int pen;
-	color |= (rom[0x20000 + tile] & 128) ? 16 : 0;
-	color |= colorbase << 4;
-	if (gfx->flags & GFX_PACKED)
+	const UINT8 *rom0 = rom;
+	const UINT8 *rom2 = rom + 0x20000;
+	const UINT8 *rom6 = rom + 0x60000;
+	const UINT8 *gfxdata = gfx->gfxdata;
+	const int total_el = gfx->total_elements;
+	const int char_mod = gfx->char_modulo;
+	const int line_mod = gfx->line_modulo;
+	const int gran = gfx->color_granularity;
+	const int col_off = (int)(gfx->colortable - pal_base);
+	const int cb_shift = colorbase << 4;
+	const int packed = (gfx->flags & GFX_PACKED) != 0;
+	const int fast_sub = (total_el >= 8192);
+
+	UINT32 *dst_ptr = dst_base;
+	int cy = starty;
+	int cx = startx;
+	int ecx = tx;
+
+	int last_tile = -1;
+	const UINT8 *last_tile_gfx = gfxdata;
+	int last_tile_col = col_off;
+
+	if (blend <= 0)
 	{
-		UINT8 packed = gfx->gfxdata[code * gfx->char_modulo + (y & 15) * gfx->line_modulo + ((x & 15) >> 1)];
-		pen = (packed >> ((x & 1) ? 4 : 0)) & 0x0f;
+		dst_base += dst_pitch;
+		starty += incyy;
+		startx += incyx;
+
+		if (incxy == 0 && !need_clip && packed)
+		{
+			/* Dominant Gaiapolis ROZ path: horizontal scanlines without rotation/clipping */
+			do {
+				int ps3_y = (cy >> 16) & 0x1fff;
+				int ty_row = (ps3_y >> 4) << 9;
+				int y_off = (ps3_y & 15) * line_mod;
+				const UINT8 *last_tile_row = last_tile_gfx + y_off;
+				do {
+					int ebx = (cx >> 16) & 0x1fff;
+					int tile = ty_row | (ebx >> 4);
+					int pen, pix;
+					cx += incxx;
+					if (tile != last_tile)
+					{
+						UINT8 b2 = rom2[tile];
+						int code = rom6[tile] | ((b2 & 63) << 8);
+						int color;
+						if (fast_sub) { if (code >= total_el) code -= total_el; }
+						else { code %= total_el; }
+						color = ((rom0[tile >> 1] >> ((tile & 1) ? 0 : 4)) & 15)
+							| ((b2 & 128) ? 16 : 0) | cb_shift;
+						last_tile = tile;
+						last_tile_gfx = gfxdata + code * char_mod;
+						last_tile_row = last_tile_gfx + y_off;
+						last_tile_col = col_off + color * gran;
+					}
+					{
+						UINT8 p = last_tile_row[(ebx & 15) >> 1];
+						pen = (ebx & 1) ? (p >> 4) : (p & 0x0f);
+					}
+					pix = last_tile_col + pen;
+					if (!(pix & cmask)) continue;
+					dst_ptr[ecx] = pal_base[pix];
+				} while (++ecx);
+
+				ecx = tx;
+				dst_ptr = dst_base; dst_base += dst_pitch;
+				cy = starty; starty += incyy;
+				cx = startx; startx += incyx;
+			} while (--ty);
+			return;
+		}
+
+		do {
+			do {
+				int ps3_y = (cy >> 16) & 0x1fff;
+				int ebx = (cx >> 16) & 0x1fff;
+				int tile, pen, pix;
+				cy += incxy; cx += incxx;
+				if (need_clip && (ebx < src_minx || ebx > src_maxx || ps3_y < src_miny_raw || ps3_y > src_maxy_raw))
+					continue;
+				tile = ((ps3_y >> 4) << 9) | (ebx >> 4);
+				if (tile != last_tile)
+				{
+					UINT8 b2 = rom2[tile];
+					int code = rom6[tile] | ((b2 & 63) << 8);
+					int color;
+					if (fast_sub) { if (code >= total_el) code -= total_el; }
+					else { code %= total_el; }
+					color = ((rom0[tile >> 1] >> ((tile & 1) ? 0 : 4)) & 15)
+						| ((b2 & 128) ? 16 : 0) | cb_shift;
+					last_tile = tile;
+					last_tile_gfx = gfxdata + code * char_mod;
+					last_tile_col = col_off + color * gran;
+				}
+				if (packed)
+				{
+					UINT8 p = last_tile_gfx[(ps3_y & 15) * line_mod + ((ebx & 15) >> 1)];
+					pen = (ebx & 1) ? (p >> 4) : (p & 0x0f);
+				}
+				else
+				{
+					pen = last_tile_gfx[(ps3_y & 15) * line_mod + (ebx & 15)];
+				}
+				pix = last_tile_col + pen;
+				if (!(pix & cmask)) continue;
+				dst_ptr[ecx] = pal_base[pix];
+			} while (++ecx);
+
+			ecx = tx;
+			dst_ptr = dst_base; dst_base += dst_pitch;
+			cy = starty; starty += incyy;
+			cx = startx; startx += incyx;
+		} while (--ty);
+		return;
 	}
-	else
-		pen = gfx->gfxdata[code * gfx->char_modulo + (y & 15) * gfx->line_modulo + (x & 15)];
-	return (UINT16)((gfx->colortable - Machine->remapped_colortable) + color * gfx->color_granularity + pen);
+
+	/* Alpha-blended ROZ path */
+	dst_base += dst_pitch;
+	starty += incyy;
+	startx += incyx;
+	do {
+		do {
+			register int eax, ebx, edx;
+			int ebp;
+			int ps3_y = (cy >> 16) & 0x1fff;
+			int tile, pen;
+			ebx = (cx >> 16) & 0x1fff;
+			cy += incxy; cx += incxx;
+			if (need_clip && (ebx < src_minx || ebx > src_maxx || ps3_y < src_miny_raw || ps3_y > src_maxy_raw))
+				continue;
+			tile = ((ps3_y >> 4) << 9) | (ebx >> 4);
+			if (tile != last_tile)
+			{
+				UINT8 b2 = rom2[tile];
+				int code = rom6[tile] | ((b2 & 63) << 8);
+				int color;
+				if (fast_sub) { if (code >= total_el) code -= total_el; }
+				else { code %= total_el; }
+				color = ((rom0[tile >> 1] >> ((tile & 1) ? 0 : 4)) & 15)
+					| ((b2 & 128) ? 16 : 0) | cb_shift;
+				last_tile = tile;
+				last_tile_gfx = gfxdata + code * char_mod;
+				last_tile_col = col_off + color * gran;
+			}
+			if (packed)
+			{
+				UINT8 p = last_tile_gfx[(ps3_y & 15) * line_mod + ((ebx & 15) >> 1)];
+				pen = (ebx & 1) ? (p >> 4) : (p & 0x0f);
+			}
+			else
+			{
+				pen = last_tile_gfx[(ps3_y & 15) * line_mod + (ebx & 15)];
+			}
+			eax = last_tile_col + pen;
+			if (!(eax & cmask)) continue;
+			BLEND32_MACRO
+		} while (++ecx);
+
+		ecx = tx;
+		dst_ptr = dst_base; dst_base += dst_pitch;
+		cy = starty; starty += incyy;
+		cx = startx; startx += incyx;
+	} while (--ty);
 }
 #endif
 
@@ -296,6 +450,7 @@ static INLINE void K053936GP_copyroz32clip( struct mame_bitmap *dst_bitmap, stru
 	const struct GfxElement *ps3_gfx = ps3_gaiapols ? Machine->gfx[0] : NULL;
 	const UINT8 *ps3_rom = ps3_gaiapols ? memory_region(REGION_GFX4) : NULL;
 	int ps3_colorbase = ps3_gaiapols ? ps3_gaiapolis_roz_colorbase() : 0;
+	int raw_src_miny, raw_src_maxy;
 #endif
 
 	incxy = _incxy; incxx = _incxx; incyy = _incyy; incyx = _incyx;
@@ -309,6 +464,10 @@ static INLINE void K053936GP_copyroz32clip( struct mame_bitmap *dst_bitmap, stru
 		src_maxy = src_cliprect->max_y;
 	}
 	else { src_minx = src_miny = -0x10000; src_maxx = src_maxy = 0x10000; }
+#ifdef __PS3__
+	raw_src_miny = src_miny;
+	raw_src_maxy = src_maxy;
+#endif
 
 	if (dst_cliprect) /* set target clip range*/
 	{
@@ -332,9 +491,6 @@ static INLINE void K053936GP_copyroz32clip( struct mame_bitmap *dst_bitmap, stru
 	cmask = colormask[tilebpp];
 
 	src_pitch = src_bitmap->rowpixels;
-#ifdef __PS3__
-	if (ps3_gaiapols) src_pitch = 8224;
-#endif
 	src_base = src_bitmap->base;
 
 	src_miny *= src_pitch;
@@ -346,6 +502,18 @@ static INLINE void K053936GP_copyroz32clip( struct mame_bitmap *dst_bitmap, stru
 
 	if (blend >=0)
 	{
+#ifdef __PS3__
+		if (ps3_gaiapols && ps3_gfx && ps3_rom)
+		{
+			ps3_gaiapolis_copyroz32clip(
+				dst_ptr, dst_pitch, tx, ty,
+				startx, starty, incxx, incxy, incyx, incyy,
+				src_minx, src_maxx, raw_src_miny, raw_src_maxy, (src_cliprect && clip) ? 1 : 0,
+				cmask, blend, pal_base, alpha_cache.alphas, alpha_cache.alphad,
+				ps3_gfx, ps3_rom, ps3_colorbase);
+			return;
+		}
+#endif
 		dst_base += dst_pitch;
 		starty += incyy;
 		startx += incyx;
@@ -381,6 +549,18 @@ static INLINE void K053936GP_copyroz32clip( struct mame_bitmap *dst_bitmap, stru
 			starty = cy + incyy;
 			startx = cx + incyx;
 		}
+#ifdef __PS3__
+		if (ps3_gaiapols && ps3_gfx && ps3_rom)
+		{
+			ps3_gaiapolis_copyroz32clip(
+				dst_ptr, dst_pitch, tx, ty,
+				cx, cy, incxx, incxy, incyx, incyy,
+				src_minx, src_maxx, raw_src_miny, raw_src_maxy, (src_cliprect && clip) ? 1 : 0,
+				cmask, 0, pal_base, NULL, NULL,
+				ps3_gfx, ps3_rom, ps3_colorbase);
+			return;
+		}
+#endif
 	}
 
 
@@ -391,22 +571,10 @@ static INLINE void K053936GP_copyroz32clip( struct mame_bitmap *dst_bitmap, stru
 			eax >>= 16;    ebx >>= 16;
 			eax &= 0x1fff; ebx &= 0x1fff;
 
-#ifdef __PS3__
-			if (ps3_gaiapols)
-			{
-				int ps3_y = eax;
-				eax = ps3_y * 8224;
-				cy += incxy;   cx += incxx;
-				if (ebx < src_minx || ebx > src_maxx || eax < src_miny || eax > src_maxy) continue;
-				eax = ps3_gaiapolis_roz_pixel_fast(ebx, ps3_y, ps3_gfx, ps3_rom, ps3_colorbase);
-				goto ps3_roz_solid_ready;
-			}
-#endif
 			eax = (eax<<5) + (eax<<13); /*eax *= src_pitch;*/
 			cy += incxy;   cx += incxx;
 			if (ebx < src_minx || ebx > src_maxx || eax < src_miny || eax > src_maxy) continue;
 			eax = src_base[eax+ebx];
-			ps3_roz_solid_ready:
 			if (!(eax & cmask)) continue;
 
 			dst_ptr[ecx] = pal_base[eax];
@@ -428,22 +596,10 @@ static INLINE void K053936GP_copyroz32clip( struct mame_bitmap *dst_bitmap, stru
 			eax >>= 16;    ebx >>= 16;
 			eax &= 0x1fff; ebx &= 0x1fff;
 
-#ifdef __PS3__
-			if (ps3_gaiapols)
-			{
-				int ps3_y = eax;
-				eax = ps3_y * 8224;
-				cy += incxy;   cx += incxx;
-				if (ebx < src_minx || ebx > src_maxx || eax < src_miny || eax > src_maxy) continue;
-				eax = ps3_gaiapolis_roz_pixel_fast(ebx, ps3_y, ps3_gfx, ps3_rom, ps3_colorbase);
-				goto ps3_roz_alpha_ready;
-			}
-#endif
 			eax = (eax<<5) + (eax<<13); /*eax *= src_pitch;*/
 			cy += incxy;   cx += incxx;
 			if (ebx < src_minx || ebx > src_maxx || eax < src_miny || eax > src_maxy) continue;
 			eax = src_base[eax+ebx];
-			ps3_roz_alpha_ready:
 			if (!(eax & cmask)) continue;
 
 			BLEND32_MACRO
@@ -557,6 +713,23 @@ void K053936GP_1_zoom_draw(struct mame_bitmap *bitmap, const struct rectangle *c
 	pri     : 0 = topmost, 255 = backmost (pixel priority)
 */
 
+static int gx_zoom_step_lut[257];
+static int gx_inv_zoom_lut[1024];
+static int gx_luts_ready = 0;
+
+static void gx_init_luts(void)
+{
+	int i;
+	if (gx_luts_ready) return;
+	gx_zoom_step_lut[0] = 0;
+	for (i = 1; i <= 256; i++)
+		gx_zoom_step_lut[i] = (16 << 19) / i;
+	gx_inv_zoom_lut[0] = 0x800000;
+	for (i = 1; i < 1024; i++)
+		gx_inv_zoom_lut[i] = (0x400000 + (i >> 1)) / i;
+	gx_luts_ready = 1;
+}
+
 static INLINE void zdrawgfxzoom32GP( struct mame_bitmap *bitmap, const struct GfxElement *gfx, const struct rectangle *cliprect,
 		unsigned int code, unsigned int color, int flipx, int flipy, int sx, int sy,
 		int scalex, int scaley, int alpha, int drawmode, int zcode, int pri)
@@ -617,36 +790,7 @@ static INLINE void zdrawgfxzoom32GP( struct mame_bitmap *bitmap, const struct Gf
 		if (alpha >= 255) drawmode &= ~2;
 	}
 
-	esi = alpha_cache.alphas;
-	edi = alpha_cache.alphad;
-
-	/* fill internal data structure with default values*/
-	ozbuf_ptr  = gx_objzbuf;
-	szbuf_ptr  = gx_shdzbuf;
-
-	src_pitch = 16;
-	src_fw    = 16;
-	src_fh    = 16;
-	src_base  = gfx->gfxdata + (code % gfx->total_elements) * gfx->char_modulo;
-#ifdef __PS3__
-	if (gfx->flags & GFX_PACKED)
-	{
-		int i;
-		for (i = 0; i < 16 * 8; i++)
-		{
-			UINT8 packed = src_base[i];
-			ps3_unpacked_tile[i * 2]     = packed & 0x0f;
-			ps3_unpacked_tile[i * 2 + 1] = packed >> 4;
-		}
-		src_base = ps3_unpacked_tile;
-	}
-#endif
-
-	pal_base  = gfx->colortable + (color % gfx->total_colors) * granularity;
-	shd_base  = (UINT32 *)palette_shadow_table;
-
-	dst_ptr   = bitmap->base;
-	dst_pitch = GX_BMPPW;
+	/* Cull off-screen tiles BEFORE tile modulo and GFX_PACKED unpacking! */
 	dst_minx  = cliprect->min_x;
 	dst_maxx  = cliprect->max_x;
 	dst_miny  = cliprect->min_y;
@@ -654,8 +798,10 @@ static INLINE void zdrawgfxzoom32GP( struct mame_bitmap *bitmap, const struct Gf
 	dst_x     = sx;
 	dst_y     = sy;
 
-	/* cull off-screen objects*/
 	if (dst_x > dst_maxx || dst_y > dst_maxy) return;
+	src_pitch = 16;
+	src_fw    = 16;
+	src_fh    = 16;
 	if ((nozoom = (scalex == 0x10000 && scaley == 0x10000)))
 	{
 		dst_h = dst_w = 16;
@@ -669,13 +815,50 @@ static INLINE void zdrawgfxzoom32GP( struct mame_bitmap *bitmap, const struct Gf
 
 		src_fw <<= FP;
 		src_fh <<= FP;
-		src_fdx = src_fw / dst_w;
-		src_fdy = src_fh / dst_h;
+		src_fdx = (dst_w <= 256) ? gx_zoom_step_lut[dst_w] : (src_fw / dst_w);
+		src_fdy = (dst_h <= 256) ? gx_zoom_step_lut[dst_h] : (src_fh / dst_h);
 	}
 	dst_lastx = dst_x + dst_w - 1;
 	if (dst_lastx < dst_minx) return;
 	dst_lasty = dst_y + dst_h - 1;
 	if (dst_lasty < dst_miny) return;
+
+	esi = alpha_cache.alphas;
+	edi = alpha_cache.alphad;
+
+	/* fill internal data structure with default values*/
+	ozbuf_ptr  = gx_objzbuf;
+	szbuf_ptr  = gx_shdzbuf;
+
+	{
+		unsigned int te = gfx->total_elements;
+		unsigned int tc = gfx->total_colors;
+		unsigned int c_idx = ((te & (te - 1u)) == 0u) ? (code & (te - 1u)) : (code % te);
+		unsigned int col_idx = ((tc & (tc - 1u)) == 0u) ? (color & (tc - 1u)) : (color % tc);
+		src_base = gfx->gfxdata + c_idx * gfx->char_modulo;
+		pal_base = gfx->colortable + col_idx * granularity;
+	}
+#ifdef __PS3__
+	if (gfx->flags & GFX_PACKED)
+	{
+		int i;
+		const UINT8 *s = src_base;
+		UINT8 *d = ps3_unpacked_tile;
+		for (i = 0; i < 32; i++, s += 4, d += 8)
+		{
+			UINT8 p0 = s[0], p1 = s[1], p2 = s[2], p3 = s[3];
+			d[0] = p0 & 0x0f; d[1] = p0 >> 4;
+			d[2] = p1 & 0x0f; d[3] = p1 >> 4;
+			d[4] = p2 & 0x0f; d[5] = p2 >> 4;
+			d[6] = p3 & 0x0f; d[7] = p3 >> 4;
+		}
+		src_base = ps3_unpacked_tile;
+	}
+#endif
+
+	shd_base  = (UINT32 *)palette_shadow_table;
+	dst_ptr   = bitmap->base;
+	dst_pitch = GX_BMPPW;
 
 	/* clip destination*/
 	dst_skipx = 0;
@@ -1327,6 +1510,7 @@ int konamigx_mixer_init(int objdma)
 	else
 		gx_spriteram = K053247_ram;
 
+	gx_init_luts();
 	palette_set_shadow_dRGB32(3,-80,-80,-80, 0);
 	K054338_invert_alpha(1);
 
@@ -1651,19 +1835,46 @@ void konamigx_mixer(struct mame_bitmap *bitmap, const struct rectangle *cliprect
 		}
 	}
 
-	/* sort objects in decending order (SLOW)*/
-	k = nobj;
-	l = nobj - 1;
-
-	for (j=0; j<l; j++)
+	/* sort objects in descending unsigned order: 256-bucket by top priority byte + per-bucket insertion sort */
+	if (nobj > 1)
 	{
-		temp1 = objbuf[j];
-		temp2 = objpool[temp1].order;
-		for (i=j+1; i<k; i++)
+		UINT16 bcnt[256];
+		UINT16 boff[256];
+		int b, pos;
+		memset(bcnt, 0, sizeof(bcnt));
+		for (i = 0; i < nobj; i++)
+			bcnt[((unsigned int)objpool[i].order) >> 24]++;
+		pos = 0;
+		for (b = 255; b >= 0; b--)
 		{
-			temp3 = objbuf[i];
-			temp4 = objpool[temp3].order;
-			if ((unsigned int)temp2 <= (unsigned int)temp4) { temp2 = temp4; objbuf[i] = temp1; objbuf[j] = temp1 = temp3; }
+			boff[b] = (UINT16)pos;
+			pos += bcnt[b];
+		}
+		for (i = 0; i < nobj; i++)
+		{
+			int bidx = (int)(((unsigned int)objpool[i].order) >> 24);
+			objbuf[boff[bidx]++] = i;
+		}
+		pos = 0;
+		for (b = 255; b >= 0; b--)
+		{
+			int cnt = bcnt[b];
+			if (cnt > 1)
+			{
+				for (j = pos + 1; j < pos + cnt; j++)
+				{
+					int key_idx = objbuf[j];
+					unsigned int key_ord = (unsigned int)objpool[key_idx].order;
+					int p = j - 1;
+					while (p >= pos && (unsigned int)objpool[objbuf[p]].order <= key_ord)
+					{
+						objbuf[p + 1] = objbuf[p];
+						p--;
+					}
+					objbuf[p + 1] = key_idx;
+				}
+			}
+			pos += cnt;
 		}
 	}
 
@@ -1819,13 +2030,11 @@ void konamigx_mixer(struct mame_bitmap *bitmap, const struct rectangle *cliprect
 		ox = gx_spriteram[offs+3] & 0x3ff;
 
 		scaley = zoomy = gx_spriteram[offs+4] & 0x3ff;
-		if (zoomy) zoomy = (0x400000+(zoomy>>1)) / zoomy;
-		else zoomy = 0x800000;
+		zoomy = gx_inv_zoom_lut[zoomy];
 		if (!(temp4 & 0x4000))
 		{
 			scalex = zoomx = gx_spriteram[offs+5] & 0x3ff;
-			if (zoomx) zoomx = (0x400000+(zoomx>>1)) / zoomx;
-			else zoomx = 0x800000;
+			zoomx = gx_inv_zoom_lut[zoomx];
 		}
 		else { zoomx = zoomy; scalex = scaley; }
 
