@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Compile the driver's actual sprite walker against a tiny raster test bed.
+"""Compile the driver's actual sprite walker, COP latch and DMA 0x14 tilemap
+latching code against a tiny raster/tilemap test bed.
 
 No ROM or PS3 SDK is needed. Pass --source - to check an older driver from
-git show and verify that the corner-artifact regression fails before the fix.
+git show and verify that regressions fail before the fix.
 """
 
 import argparse
@@ -15,12 +16,24 @@ import tempfile
 
 
 PREAMBLE = r"""
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifndef M_PI
+#define M_PI 3.14159265358979323846
+#endif
 typedef unsigned char UINT8;
 typedef unsigned short UINT16;
 typedef unsigned int UINT32;
+typedef signed char INT8;
+typedef signed short INT16;
+typedef signed int INT32;
+typedef unsigned int offs_t;
+typedef UINT8 data8_t;
+#define UNUSEDARG __attribute__((unused))
+#define WRITE_HANDLER(name) void name(UNUSEDARG offs_t offset, UNUSEDARG data8_t data)
+#define READ_HANDLER(name) data8_t name(UNUSEDARG offs_t offset)
 #define RAIDEN2_DEBUG 0
 #define TRANSPARENCY_PEN 1
 #define WIDTH 320
@@ -30,6 +43,29 @@ struct rectangle { int min_x, max_x, min_y, max_y; };
 struct mame_bitmap { UINT16 pixels[HEIGHT][WIDTH]; };
 struct GfxElement { int unused; };
 struct MachineTest { struct GfxElement *gfx[3]; };
+struct tilemap {
+    const char *name;
+    unsigned dirty_count;
+    unsigned all_dirty_count;
+    int last_dirty_tile;
+};
+static struct tilemap tm_bg = { "bg", 0, 0, -1 };
+static struct tilemap tm_mid = { "mid", 0, 0, -1 };
+static struct tilemap tm_fg = { "fg", 0, 0, -1 };
+static struct tilemap tm_tx = { "tx", 0, 0, -1 };
+static struct tilemap *background_layer = &tm_bg;
+static struct tilemap *midground_layer = &tm_mid;
+static struct tilemap *foreground_layer = &tm_fg;
+static struct tilemap *text_layer = &tm_tx;
+static UINT8 back_ram[0x800], fore_ram[0x800], mid_ram[0x800], text_ram[0x1000];
+static unsigned char *back_data = back_ram, *fore_data = fore_ram, *mid_data = mid_ram;
+static UINT8 *videoram = text_ram;
+static int bg_bank, mid_bank, fg_bank, tx_bank;
+static UINT8 r2_scroll[12];
+static UINT16 r2_layer_enable;
+static UINT16 r2_prg_bank;
+static UINT8 fake_bank_rom[0x40000];
+static UINT8 *r2_bank_rom = fake_bank_rom;
 static struct GfxElement sprite_gfx;
 static struct MachineTest machine = {{ NULL, NULL, &sprite_gfx }};
 static struct MachineTest *Machine = &machine;
@@ -43,12 +79,48 @@ static const struct rectangle visible = { 0, WIDTH - 1, 0, HEIGHT - 1 };
 struct draw_call { int tile, color, flipx, flipy, x, y; };
 static struct draw_call draws[4096];
 static unsigned draw_count;
+static unsigned sprite_latch_calls;
+static struct { int gfx, tile, color, flags; } last_tile_info;
 static void draw_sprites(struct mame_bitmap *, const struct rectangle *, int);
 
+#define SET_TILE_INFO(GFX, CODE, COLOR, FLAGS) do { \
+    last_tile_info.gfx = (GFX); \
+    last_tile_info.tile = (CODE); \
+    last_tile_info.color = (COLOR); \
+    last_tile_info.flags = (FLAGS); \
+} while (0);
+
+#define r2_debug_access(a, v, w) ((void)0)
+#define r2_debug_bank() ((void)0)
+
+static UINT8 cpu_readmem20(UINT32 addr) { (void)addr; return 0; }
+static void cpu_writemem20(UINT32 addr, UINT8 val) { (void)addr; (void)val; }
+static void cpu_setbank(int bank, void *ptr) { (void)bank; (void)ptr; }
+static int cpu_getactivecpu(void) { return 0; }
+
+static void tilemap_mark_tile_dirty(struct tilemap *tm, int tile_index)
+{
+    if (!tm) return;
+    tm->dirty_count++;
+    tm->last_dirty_tile = tile_index;
+}
+
+static void tilemap_mark_all_tiles_dirty(struct tilemap *tm)
+{
+    if (!tm) return;
+    tm->all_dirty_count++;
+}
+
 /* Same operation as generic video's buffer_spriteram_w handler. */
+static WRITE_HANDLER(buffer_spriteram_w)
+{
+    sprite_latch_calls++;
+    memcpy(buffered_spriteram, spriteram, spriteram_size);
+}
+
 static void latch(void)
 {
-    memcpy(buffered_spriteram, spriteram, spriteram_size);
+    buffer_spriteram_w(0, 0);
 }
 
 static void render(int priority)
@@ -235,6 +307,111 @@ int main(void)
     draw_sprites(&bitmap, &visible, 0);
     CHECK(draw_count == 0);
     puts("PASS: complete latched list, including the final slot, and short-buffer guard");
+
+    /* Verify 0x068e triggers exactly one sprite latch per 16-bit write via r2_cop_w. */
+    reset();
+    r2_reset_cop();
+    sprite_latch_calls = 0;
+    sprite(0x20, 0x0000, 0x2222, 48, 64);
+    r2_cop_w(0x68e - 0x400, 0x00); /* low byte only: must not latch yet */
+    CHECK(sprite_latch_calls == 0);
+    draw_sprites(&bitmap, &visible, 0);
+    CHECK(draw_count == 0);
+    r2_cop_w(0x68f - 0x400, 0x00); /* high byte completes 16-bit write: latch once */
+    CHECK(sprite_latch_calls == 1);
+    draw_sprites(&bitmap, &visible, 0);
+    CHECK(draw_count == 1 && draws[0].tile == 0x2222);
+    (void)r2_cop_r(0x68e - 0x400);
+    (void)r2_dst1_r(0);
+    puts("PASS: 0x068e latches sprites exactly once per 16-bit COP write");
+
+    /* Verify COP DMA 0x14 tilemap latching:
+     * 1) Pre-DMA boot writes pass directly through to display buffers.
+     * 2) After first DMA 0x14, live work-RAM writes do not leak or mark dirty.
+     * 3) Subsequent DMA 0x14 latches only changed tiles and updates get_*_tile_info.
+     * 4) r2_state_postload resynchronizes buffers and restores latch state. */
+    r2_reset_cop();
+    memset(back_ram, 0, sizeof(back_ram));
+    memset(fore_ram, 0, sizeof(fore_ram));
+    memset(mid_ram,  0, sizeof(mid_ram));
+    memset(text_ram, 0, sizeof(text_ram));
+    memset(r2_back_buf, 0, sizeof(r2_back_buf));
+    memset(r2_fore_buf, 0, sizeof(r2_fore_buf));
+    memset(r2_mid_buf,  0, sizeof(r2_mid_buf));
+    memset(r2_text_buf, 0, sizeof(r2_text_buf));
+    r2_tilemap_latched = 0;
+    bg_bank = 0; mid_bank = 1; fg_bank = 6; tx_bank = 0;
+    tm_bg.dirty_count = tm_mid.dirty_count = tm_fg.dirty_count = tm_tx.dirty_count = 0;
+    tm_bg.all_dirty_count = tm_mid.all_dirty_count = tm_fg.all_dirty_count = tm_tx.all_dirty_count = 0;
+
+    /* Pre-DMA pass-through (boot/self-test compatibility). */
+    raiden2_text_w(4, 0x34);
+    raiden2_text_w(5, 0x12);
+    CHECK(tm_tx.dirty_count == 2 && tm_tx.last_dirty_tile == 2);
+    get_text_tile_info(2);
+    CHECK(last_tile_info.tile == 0x234 && last_tile_info.color == 1);
+
+    /* Trigger first COP DMA 0x14 via r2_cop_w (mode 0x14 at 0x47e, trigger at 0x6fc). */
+    r2_cop_w(0x47e - 0x400, 0x14);
+    r2_cop_w(0x47f - 0x400, 0x00);
+    r2_cop_w(0x47a - 0x400, 0x7b);
+    r2_cop_w(0x47b - 0x400, 0x02);
+    r2_cop_w(0x6fc - 0x400, 0x00);
+    r2_cop_w(0x6fd - 0x400, 0x00);
+    CHECK(r2_tilemap_latched == 1 && r2_sprites_cur_start != 0);
+
+    /* Post-DMA writes to foreground/background/midground/text stay isolated in work RAM. */
+    tm_bg.dirty_count = tm_mid.dirty_count = tm_fg.dirty_count = tm_tx.dirty_count = 0;
+    raiden2_background_w(10, 0x11); raiden2_background_w(11, 0x20);
+    raiden2_foreground_w(12, 0x22); raiden2_foreground_w(13, 0x30);
+    raiden2_midground_w(14, 0x33);  raiden2_midground_w(15, 0x40);
+    raiden2_text_w(6, 0x44);        raiden2_text_w(7, 0x50);
+    CHECK(tm_bg.dirty_count == 0 && tm_fg.dirty_count == 0 &&
+          tm_mid.dirty_count == 0 && tm_tx.dirty_count == 0);
+    get_fore_tile_info(6);
+    CHECK(last_tile_info.tile == (6 << 12) && last_tile_info.color == 0x10);
+    get_back_tile_info(5);
+    CHECK(last_tile_info.tile == 0 && last_tile_info.color == 0);
+
+    /* Next COP DMA 0x14 latches all four layers and marks only changed tiles dirty. */
+    r2_cop_w(0x6fc - 0x400, 0x00);
+    r2_cop_w(0x6fd - 0x400, 0x00);
+    CHECK(tm_bg.dirty_count == 1 && tm_bg.last_dirty_tile == 5);
+    CHECK(tm_fg.dirty_count == 1 && tm_fg.last_dirty_tile == 6);
+    CHECK(tm_mid.dirty_count == 1 && tm_mid.last_dirty_tile == 7);
+    CHECK(tm_tx.dirty_count == 1 && tm_tx.last_dirty_tile == 3);
+    get_back_tile_info(5);
+    CHECK(last_tile_info.tile == 0x011 && last_tile_info.color == 2);
+    get_fore_tile_info(6);
+    CHECK(last_tile_info.tile == ((6 << 12) | 0x022) && last_tile_info.color == 0x13);
+    get_mid_tile_info(7);
+    CHECK(last_tile_info.tile == ((1 << 12) | 0x033) && last_tile_info.color == 0x24);
+    get_text_tile_info(3);
+    CHECK(last_tile_info.tile == 0x044 && last_tile_info.color == 5);
+
+    /* No-op DMA 0x14 when nothing changed must mark zero tiles dirty. */
+    tm_bg.dirty_count = tm_mid.dirty_count = tm_fg.dirty_count = tm_tx.dirty_count = 0;
+    r2_cop_w(0x6fc - 0x400, 0x00);
+    r2_cop_w(0x6fd - 0x400, 0x00);
+    CHECK(tm_bg.dirty_count == 0 && tm_fg.dirty_count == 0 &&
+          tm_mid.dirty_count == 0 && tm_tx.dirty_count == 0);
+
+    /* Save-state postload resynchronizes latched buffers and marks all layers dirty. */
+    fore_ram[20] = 0x77; fore_ram[21] = 0x80;
+    r2_tilemap_latched = 0;
+    r2_sprites_cur_start = 0x0f40;
+    r2_state_postload();
+    CHECK(r2_tilemap_latched == 1);
+    CHECK(tm_bg.all_dirty_count == 1 && tm_mid.all_dirty_count == 1 &&
+          tm_fg.all_dirty_count == 1 && tm_tx.all_dirty_count == 1);
+    get_fore_tile_info(10);
+    CHECK(last_tile_info.tile == ((6 << 12) | 0x077) && last_tile_info.color == 0x18);
+
+    /* Pre-DMA save state (r2_sprites_cur_start == 0) restores pass-through mode. */
+    r2_sprites_cur_start = 0;
+    r2_state_postload();
+    CHECK(r2_tilemap_latched == 0);
+    puts("PASS: COP DMA 0x14 tilemap latching, live-RAM isolation and postload resync");
     return 0;
 }
 """
@@ -244,28 +421,51 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source", default=str(
         Path(__file__).resolve().parents[1] / "src/drivers/raiden2.c"))
+    parser.add_argument("--cop", default=None)
     parser.add_argument("--cc", default="cc")
     parser.add_argument("--sanitize", action="store_true")
     args = parser.parse_args()
     source = sys.stdin.read() if args.source == "-" else Path(args.source).read_text()
-    # Validate real routing, not just a stand-in latch in the raster harness.
+    cop_path = Path(args.cop) if args.cop else (
+        Path(__file__).resolve().parents[1] / "src/drivers/raiden2_cop.inc"
+        if args.source == "-" else Path(args.source).with_name("raiden2_cop.inc")
+    )
+    cop_source = cop_path.read_text()
+
+    # Validate real routing and VBLANK synchronization, not just stand-ins.
     map_text = source.split("static MEMORY_WRITE_START( raiden2_writemem )", 1)[1].split("MEMORY_END", 1)[0]
     entries = re.findall(r"\{\s*(0x[0-9a-f]+),\s*(0x[0-9a-f]+),\s*(\w+)", map_text)
     for address in (0x68e, 0x68f):
         handler = next(h for lo, hi, h in entries if int(lo, 16) <= address <= int(hi, 16))
-        assert handler == "buffer_spriteram_w", (hex(address), handler)
-    assert "VIDEO_TYPE_RASTER | VIDEO_BUFFERS_SPRITERAM" in source
-    print("PASS: both sprite-latch byte lanes precede COP routing; generic save-state buffer enabled", flush=True)
-    start = source.index("static UINT16 r2_spr_word(")
-    end = source.index("WRITE_HANDLER( raiden2_background_w )", start)
+        assert handler == "r2_cop_w", (hex(address), handler)
+    assert re.search(r"case\s+0x68e:[^;]*buffer_spriteram_w", cop_source), "missing 0x68e latch in raiden2_cop.inc"
+    assert re.search(r"case\s+0x14:[\s\S]*?r2_latch_tilemaps\s*\(\s*\)\s*;", cop_source), "missing DMA 0x14 tilemap latch"
+    assert "MDRV_VBLANK_DURATION(DEFAULT_REAL_60HZ_VBLANK_DURATION)" in source
+    assert "VIDEO_TYPE_RASTER | VIDEO_BUFFERS_SPRITERAM | VIDEO_UPDATE_AFTER_VBLANK" in source
+    print("PASS: 0x068e routes via r2_cop_w (single 16-bit latch); DMA 0x14 and VBLANK sync enabled", flush=True)
+
+    latch_start = source.index("static UINT8 r2_back_buf[0x800];")
+    latch_end = source.index("#include \"raiden2_debug.h\"", latch_start)
+    spr_start = source.index("static UINT16 r2_spr_word(")
+    spr_end = source.index("VIDEO_START(raiden2)", spr_start)
+    post_start = source.index("static void r2_state_postload(void)")
+    post_end = source.index("static void r2_state_save_register(void)", post_start)
+
     with tempfile.TemporaryDirectory(prefix="raiden2-sprites-") as tmp:
         harness = Path(tmp) / "sprites.c"
         program = Path(tmp) / "sprites"
-        harness.write_text(PREAMBLE + source[start:end] + TESTS)
+        harness.write_text(
+            PREAMBLE
+            + source[latch_start:latch_end]
+            + cop_source
+            + source[spr_start:spr_end]
+            + source[post_start:post_end]
+            + TESTS
+        )
         command = shlex.split(args.cc) + ["-std=c99", "-O2", "-Wall", "-Wextra", "-Werror"]
         if args.sanitize:
             command += ["-fsanitize=address,undefined", "-fno-omit-frame-pointer"]
-        subprocess.run(command + [str(harness), "-o", str(program)], check=True)
+        subprocess.run(command + [str(harness), "-o", str(program), "-lm"], check=True)
         return subprocess.run([str(program)]).returncode
 
 

@@ -334,6 +334,7 @@ static void r2_cop_dma_trigger(void)
 		case 0x14:
 			rsize = ((0x80 - r2_cop_dma_size[mode]) & 0x7f) + 1;
 			r2_sprites_cur_start = (UINT16)(0x1000 - (rsize << 5));
+			r2_latch_tilemaps();
 			break;
 		case 0x82:
 			src = (UINT32)r2_cop_dma_src[mode] << 6;
@@ -496,6 +497,9 @@ static WRITE_HANDLER(r2_cop_w)
 		case 0x4c0: case 0x4c2: case 0x4c4: case 0x4c6: case 0x4c8: case 0x4ca: case 0x4cc:
 			idx = (pair & 0x0f) / 2; r2_cop_regs[idx] = (r2_cop_regs[idx] & 0xffff0000U) | w; break;
 		case 0x500: case 0x502: case 0x504: r2_cop_command(pair & 0x7, w); break;
+		case 0x68e:
+			if (buffered_spriteram) buffer_spriteram_w(0, (UINT8)w);
+			break;
 		case 0x6c0: r2_cop_spr_off = w; break;
 		case 0x6c2: r2_sprite_prot_src_addr[0] = w; break;
 		case 0x6c6: r2_dst1 = w; break;

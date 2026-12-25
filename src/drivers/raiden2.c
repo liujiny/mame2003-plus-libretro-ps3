@@ -46,6 +46,41 @@ static UINT16 r2_prg_bank;
    Preserve both switchable ROM pages before the first CPU/reset runs. */
 static UINT8 *r2_bank_rom;
 
+/* SEI25x tilemap VRAM latched on COP DMA channel 0x14.
+   Work RAM (back_data/fore_data/mid_data/videoram) remains CPU-writable;
+   writes pass straight through until the first DMA 0x14 so early boot
+   screens display normally. Kept out of state_save_register to preserve
+   the save-state layout; r2_state_postload resynchronizes them. */
+static UINT8 r2_back_buf[0x800];
+static UINT8 r2_fore_buf[0x800];
+static UINT8 r2_mid_buf[0x800];
+static UINT8 r2_text_buf[0x1000];
+static int r2_tilemap_latched;
+
+static void r2_latch_tilemap_layer(struct tilemap *tm, UINT8 *dst, const UINT8 *src, size_t size)
+{
+	size_t off;
+	if (!src || memcmp(dst, src, size) == 0) return;
+	for (off = 0; off + 1 < size; off += 2)
+	{
+		if (dst[off] != src[off] || dst[off + 1] != src[off + 1])
+		{
+			dst[off] = src[off];
+			dst[off + 1] = src[off + 1];
+			if (tm) tilemap_mark_tile_dirty(tm, (int)(off >> 1));
+		}
+	}
+}
+
+static void r2_latch_tilemaps(void)
+{
+	r2_tilemap_latched = 1;
+	r2_latch_tilemap_layer(background_layer, r2_back_buf, back_data, sizeof(r2_back_buf));
+	r2_latch_tilemap_layer(foreground_layer, r2_fore_buf, fore_data, sizeof(r2_fore_buf));
+	r2_latch_tilemap_layer(midground_layer,  r2_mid_buf,  mid_data,  sizeof(r2_mid_buf));
+	r2_latch_tilemap_layer(text_layer,       r2_text_buf, videoram,  sizeof(r2_text_buf));
+}
+
 #include "raiden2_debug.h"
 
 #include "raiden2_r2crypt.inc"
@@ -137,36 +172,48 @@ static void draw_sprites(struct mame_bitmap *bitmap, const struct rectangle *cli
 
 WRITE_HANDLER( raiden2_background_w )
 {
-	if (back_data[offset] == (UINT8)data) return;
 	back_data[offset] = data;
-	tilemap_mark_tile_dirty(background_layer, offset / 2);
+	if (!r2_tilemap_latched && r2_back_buf[offset] != (UINT8)data)
+	{
+		r2_back_buf[offset] = data;
+		if (background_layer) tilemap_mark_tile_dirty(background_layer, offset / 2);
+	}
 }
 
 WRITE_HANDLER( raiden2_midground_w )
 {
-	if (mid_data[offset] == (UINT8)data) return;
 	mid_data[offset] = data;
-	tilemap_mark_tile_dirty(midground_layer, offset / 2);
+	if (!r2_tilemap_latched && r2_mid_buf[offset] != (UINT8)data)
+	{
+		r2_mid_buf[offset] = data;
+		if (midground_layer) tilemap_mark_tile_dirty(midground_layer, offset / 2);
+	}
 }
 
 WRITE_HANDLER( raiden2_foreground_w )
 {
-	if (fore_data[offset] == (UINT8)data) return;
 	fore_data[offset] = data;
-	tilemap_mark_tile_dirty(foreground_layer, offset / 2);
+	if (!r2_tilemap_latched && r2_fore_buf[offset] != (UINT8)data)
+	{
+		r2_fore_buf[offset] = data;
+		if (foreground_layer) tilemap_mark_tile_dirty(foreground_layer, offset / 2);
+	}
 }
 
 WRITE_HANDLER( raiden2_text_w )
 {
-	if (videoram[offset] == (UINT8)data) return;
 	videoram[offset] = data;
-	tilemap_mark_tile_dirty(text_layer, offset / 2);
+	if (!r2_tilemap_latched && r2_text_buf[offset] != (UINT8)data)
+	{
+		r2_text_buf[offset] = data;
+		if (text_layer) tilemap_mark_tile_dirty(text_layer, offset / 2);
+	}
 }
 
 static void get_back_tile_info(int tile_index)
 {
 	int offs = tile_index * 2;
-	int v = back_data[offs] | (back_data[offs + 1] << 8);
+	int v = r2_back_buf[offs] | (r2_back_buf[offs + 1] << 8);
 	int color = (v >> 12) & 0x0f;
 	int tile = (v & 0x0fff) | (bg_bank << 12);
 	SET_TILE_INFO(1, tile, color, 0)
@@ -175,7 +222,7 @@ static void get_back_tile_info(int tile_index)
 static void get_mid_tile_info(int tile_index)
 {
 	int offs = tile_index * 2;
-	int v = mid_data[offs] | (mid_data[offs + 1] << 8);
+	int v = r2_mid_buf[offs] | (r2_mid_buf[offs + 1] << 8);
 	int color = ((v >> 12) & 0x0f) + 0x20;
 	int tile = (v & 0x0fff) | (mid_bank << 12);
 	SET_TILE_INFO(1, tile, color, 0)
@@ -184,7 +231,7 @@ static void get_mid_tile_info(int tile_index)
 static void get_fore_tile_info(int tile_index)
 {
 	int offs = tile_index * 2;
-	int v = fore_data[offs] | (fore_data[offs + 1] << 8);
+	int v = r2_fore_buf[offs] | (r2_fore_buf[offs + 1] << 8);
 	int color = ((v >> 12) & 0x0f) + 0x10;
 	int tile = (v & 0x0fff) | (fg_bank << 12);
 	SET_TILE_INFO(1, tile, color, 0)
@@ -193,7 +240,7 @@ static void get_fore_tile_info(int tile_index)
 static void get_text_tile_info(int tile_index)
 {
 	int offs = tile_index * 2;
-	int v = videoram[offs] | (videoram[offs + 1] << 8);
+	int v = r2_text_buf[offs] | (r2_text_buf[offs + 1] << 8);
 	int color = (v >> 12) & 0x0f;
 	int tile = (v & 0x0fff) | (tx_bank << 12);
 	SET_TILE_INFO(0, tile, color, 0)
@@ -203,7 +250,13 @@ VIDEO_START(raiden2)
 {
 	/* Generic video allocates/registers the 4 KiB snapshot for save states.
 	 * Do not display uninitialised data before the first hardware latch. */
-	memset(buffered_spriteram, 0, spriteram_size);
+	if (buffered_spriteram)
+		memset(buffered_spriteram, 0, spriteram_size);
+	memset(r2_back_buf, 0, sizeof(r2_back_buf));
+	memset(r2_fore_buf, 0, sizeof(r2_fore_buf));
+	memset(r2_mid_buf,  0, sizeof(r2_mid_buf));
+	memset(r2_text_buf, 0, sizeof(r2_text_buf));
+	r2_tilemap_latched = 0;
 	text_layer       = tilemap_create(get_text_tile_info, tilemap_scan_rows, TILEMAP_TRANSPARENT, 8, 8, 64, 32);
 	background_layer = tilemap_create(get_back_tile_info, tilemap_scan_rows, TILEMAP_TRANSPARENT, 16, 16, 32, 32);
 	midground_layer  = tilemap_create(get_mid_tile_info, tilemap_scan_rows, TILEMAP_TRANSPARENT, 16, 16, 32, 32);
@@ -286,9 +339,6 @@ MEMORY_END
 
 static MEMORY_WRITE_START( raiden2_writemem )
 	{ 0x00000, 0x003ff, MWA_RAM },
-	/* Specific register must precede the overlapping COP range: the old
-	 * memory-map builder gives the first matching entry precedence. */
-	{ 0x0068e, 0x0068f, buffer_spriteram_w },
 	{ 0x00400, 0x006ff, r2_cop_w },
 	{ 0x00700, 0x0071f, r2_sound_main_w },
 	{ 0x00000, 0x007ff, MWA_RAM },
@@ -511,6 +561,11 @@ static INTERRUPT_GEN( raiden2_interrupt )
 static void r2_state_postload(void)
 {
 	r2_main_bankswitch(r2_prg_bank);
+	r2_tilemap_latched = (r2_sprites_cur_start != 0);
+	if (back_data) memcpy(r2_back_buf, back_data, sizeof(r2_back_buf));
+	if (fore_data) memcpy(r2_fore_buf, fore_data, sizeof(r2_fore_buf));
+	if (mid_data)  memcpy(r2_mid_buf,  mid_data,  sizeof(r2_mid_buf));
+	if (videoram)  memcpy(r2_text_buf, videoram,  sizeof(r2_text_buf));
 	if (background_layer) tilemap_mark_all_tiles_dirty(background_layer);
 	if (midground_layer) tilemap_mark_all_tiles_dirty(midground_layer);
 	if (foreground_layer) tilemap_mark_all_tiles_dirty(foreground_layer);
@@ -590,6 +645,15 @@ static MACHINE_INIT(raiden2)
 	r2_reset_cop();
 	if (buffered_spriteram)
 		memset(buffered_spriteram, 0, spriteram_size);
+	memset(r2_back_buf, 0, sizeof(r2_back_buf));
+	memset(r2_fore_buf, 0, sizeof(r2_fore_buf));
+	memset(r2_mid_buf,  0, sizeof(r2_mid_buf));
+	memset(r2_text_buf, 0, sizeof(r2_text_buf));
+	r2_tilemap_latched = 0;
+	if (background_layer) tilemap_mark_all_tiles_dirty(background_layer);
+	if (midground_layer)  tilemap_mark_all_tiles_dirty(midground_layer);
+	if (foreground_layer) tilemap_mark_all_tiles_dirty(foreground_layer);
+	if (text_layer)       tilemap_mark_all_tiles_dirty(text_layer);
 
 	/* Working later driver starts on entries 2/3.  Use BANK3/BANK4 so the
 	   sound CPU can keep BANK1 for the Seibu sound ROM. */
@@ -607,10 +671,10 @@ static MACHINE_DRIVER_START( raiden2 )
 	MDRV_CPU_MEMORY(raiden2_sound_readmem, raiden2_sound_writemem)
 
 	MDRV_FRAMES_PER_SECOND(55.47)
-	MDRV_VBLANK_DURATION(DEFAULT_60HZ_VBLANK_DURATION)
+	MDRV_VBLANK_DURATION(DEFAULT_REAL_60HZ_VBLANK_DURATION)
 	MDRV_MACHINE_INIT(raiden2)
 
-	MDRV_VIDEO_ATTRIBUTES(VIDEO_TYPE_RASTER | VIDEO_BUFFERS_SPRITERAM)
+	MDRV_VIDEO_ATTRIBUTES(VIDEO_TYPE_RASTER | VIDEO_BUFFERS_SPRITERAM | VIDEO_UPDATE_AFTER_VBLANK)
 	MDRV_SCREEN_SIZE(64*8, 64*8)
 	MDRV_VISIBLE_AREA(0*8, 40*8-1, 0*8, 30*8-1)
 	MDRV_GFXDECODE(raiden2_gfxdecodeinfo)
