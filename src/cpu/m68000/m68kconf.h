@@ -167,7 +167,11 @@
 /* If ON, the enulation core will use 64-bit integers to speed up some
  * operations.
 */
+#if defined(__PS3__) || defined(__powerpc64__) || defined(__LP64__) || defined(_WIN64) || defined(__x86_64__) || defined(__aarch64__)
+#define M68K_USE_64_BIT  OPT_ON
+#else
 #define M68K_USE_64_BIT  OPT_OFF
+#endif
 
 
 #endif /* M68K_COMPILE_FOR_MAME */

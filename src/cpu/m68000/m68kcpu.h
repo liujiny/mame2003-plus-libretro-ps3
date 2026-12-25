@@ -231,7 +231,7 @@ static INLINE sint MAKE_INT_32(uint value)
 #define GET_MSB_17(A) ((A) & 0x10000)
 #define GET_MSB_32(A) ((A) & 0x80000000)
 #if M68K_USE_64_BIT
-#define GET_MSB_33(A) ((A) & 0x100000000)
+#define GET_MSB_33(A) ((A) & 0x100000000ULL)
 #endif /* M68K_USE_64_BIT */
 
 /* Isolate nibbles */
@@ -248,8 +248,8 @@ static INLINE sint MAKE_INT_32(uint value)
 
 /* No need to mask if we are 32 bit */
 #if M68K_INT_GT_32_BIT || M68K_USE_64_BIT
-	#define MASK_OUT_ABOVE_32(A) ((A) & 0xffffffff)
-	#define MASK_OUT_BELOW_32(A) ((A) & ~0xffffffff)
+	#define MASK_OUT_ABOVE_32(A) ((A) & 0xffffffffU)
+	#define MASK_OUT_BELOW_32(A) ((A) & ~0xffffffffULL)
 #else
 	#define MASK_OUT_ABOVE_32(A) (A)
 	#define MASK_OUT_BELOW_32(A) 0

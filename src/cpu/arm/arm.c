@@ -282,6 +282,15 @@ static INLINE data8_t cpu_read8( int addr )
 	return cpu_readmem26ledw(addr);
 }
 
+static INLINE data32_t ARM_FETCH_OP( offs_t addr )
+{
+	if (addr < OP_MEM_MIN || addr > OP_MEM_MAX)
+		change_pc26ledw(addr);
+	if (addr >= OP_MEM_MIN && addr <= OP_MEM_MAX)
+		return cpu_readop32_unsafe(addr);
+	return cpu_readmem26ledw_dword(addr);
+}
+
 static INLINE data32_t GetRegister( int rIndex )
 {
 	return arm.sArmRegister[sRegisterTable[MODE][rIndex]];
@@ -300,6 +309,7 @@ void arm_reset(void *param)
 
 	/* start up in SVC mode with interrupts disabled. */
 	R15 = eARM_MODE_SVC|I_MASK|F_MASK;
+	change_pc26ledw(R15 & ADDRESS_MASK);
 }
 
 void arm_exit(void)
@@ -313,6 +323,7 @@ int arm_execute( int cycles )
 	data32_t insn;
 
 	arm_ICount = cycles;
+	change_pc26ledw(R15 & ADDRESS_MASK);
 	do
 	{
 
@@ -323,7 +334,7 @@ int arm_execute( int cycles )
 
 		/* load instruction */
 		pc = R15;
-		insn = READ32( pc & ADDRESS_MASK );
+		insn = ARM_FETCH_OP( pc & ADDRESS_MASK );
 
 		switch (insn >> INSN_COND_SHIFT)
 		{
@@ -450,6 +461,7 @@ unsigned arm_get_pc(void)
 void arm_set_pc(unsigned val)
 {
 	R15 = (R15&~ADDRESS_MASK)|val;
+	change_pc26ledw(R15 & ADDRESS_MASK);
 }
 
 unsigned arm_get_sp(void)
@@ -519,7 +531,7 @@ void arm_set_reg(int regnum, unsigned val)
 	case ARM32_R12: arm.sArmRegister[12]= val; break;
 	case ARM32_R13: arm.sArmRegister[13]= val; break;
 	case ARM32_R14: arm.sArmRegister[14]= val; break;
-	case ARM32_R15: arm.sArmRegister[15]= val; break;
+	case ARM32_R15: arm.sArmRegister[15]= val; change_pc26ledw(R15 & ADDRESS_MASK); break;
 	case ARM32_FR8: arm.sArmRegister[eR8_FIQ] = val; break;
 	case ARM32_FR9: arm.sArmRegister[eR9_FIQ] = val; break;
 	case ARM32_FR10: arm.sArmRegister[eR10_FIQ] = val; break;

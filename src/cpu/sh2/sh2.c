@@ -205,6 +205,19 @@ static INLINE data16_t RW(offs_t A)
 	return cpu_readmem32bedw_word(A & AM);
 }
 
+static INLINE data16_t SH2_FETCH_OP(offs_t pc)
+{
+	if (pc < 0x40000000)
+	{
+		offs_t addr = pc & AM;
+		if (addr < OP_MEM_MIN || addr > OP_MEM_MAX)
+			change_pc32bedw(addr);
+		if (addr >= OP_MEM_MIN && addr <= OP_MEM_MAX)
+			return cpu_readop16_unsafe(WORD_XOR_BE(addr));
+	}
+	return RW(pc);
+}
+
 static INLINE data32_t RL(offs_t A)
 {
 	if (A >= 0xe0000000)
@@ -520,7 +533,7 @@ static INLINE void BRA(UINT32 d)
 #if BUSY_LOOP_HACKS
 	if (disp == -2)
 	{
-		UINT32 next_opcode = RW(sh2.ppc & AM);
+		UINT32 next_opcode = SH2_FETCH_OP(sh2.ppc & AM);
 		/* BRA	$
 		 * NOP
 		 */
@@ -949,7 +962,7 @@ static INLINE void DT(UINT32 n)
 		sh2.sr &= ~T;
 #if BUSY_LOOP_HACKS
 	{
-		UINT32 next_opcode = RW(sh2.ppc & AM);
+		UINT32 next_opcode = SH2_FETCH_OP(sh2.ppc & AM);
 		/* DT	Rn
 		 * BF	$-2
 		 */
@@ -2337,18 +2350,27 @@ int sh2_execute(int cycles)
 	if (sh2.cpu_off)
 		return 0;
 
+	if (sh2.delay)
+	{
+		if (sh2.delay < 0x40000000)
+			change_pc32bedw(sh2.delay & AM);
+	}
+	else if (sh2.pc < 0x40000000)
+		change_pc32bedw(sh2.pc & AM);
+
 	do
 	{
 		UINT32 opcode;
 
 		if (sh2.delay)
 		{
-			opcode = RW(sh2.delay & AM);
-			change_pc32bedw(sh2.pc & AM);
+			opcode = SH2_FETCH_OP(sh2.delay);
+			if (sh2.pc < 0x40000000)
+				change_pc32bedw(sh2.pc & AM);
 			sh2.pc -= 2;
 		}
 		else
-			opcode = RW(sh2.pc & AM);
+			opcode = SH2_FETCH_OP(sh2.pc);
 
 		CALL_MAME_DEBUG;
 
@@ -2930,6 +2952,8 @@ void sh2_set_reg (int regnum, unsigned val)
 	case REG_PC:
 		sh2.pc = val;
 		sh2.delay = 0;
+		if (sh2.pc < 0x40000000)
+			change_pc32bedw(sh2.pc & AM);
 		break;
 	case REG_SP:   sh2.r[15] = val;    break;
 	case SH2_PR:   sh2.pr = val;	   break;
