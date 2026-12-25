@@ -111,6 +111,80 @@ static void r2_draw_one_sprite(struct mame_bitmap *bitmap, const struct rectangl
 	        flipx, flipy, sx, sy, cliprect, TRANSPARENCY_PEN, 15);
 }
 
+static void r2_draw_sprite_entry(struct mame_bitmap *bitmap, const struct rectangle *cliprect,
+                                 const UINT8 *source)
+{
+	UINT16 a = r2_spr_word(source + 0);
+	int tile_number = r2_spr_word(source + 2);
+	int sx = r2_spr_word(source + 4);
+	int sy = r2_spr_word(source + 6);
+	int ytlim = ((a >> 12) & 7) + 1;
+	int xtlim = ((a >> 8) & 7) + 1;
+	int xflip = (a >> 15) & 1;
+	int yflip = (a >> 11) & 1;
+	int colr = a & 0x3f;
+	int xstep = 16, ystep = 16;
+	int xt, yt;
+
+	if (xflip) { ystep = -16; sy += ytlim * 16 - 16; }
+	if (yflip) { xstep = -16; sx += xtlim * 16 - 16; }
+
+	for (xt = 0; xt < xtlim; ++xt)
+	{
+		for (yt = 0; yt < ytlim; ++yt)
+		{
+			int x = (sx + xstep * xt) & 0x1ff;
+			int y = (sy + ystep * yt) & 0x1ff;
+			r2_draw_one_sprite(bitmap, cliprect, tile_number, colr, yflip, xflip, x, y);
+			r2_draw_one_sprite(bitmap, cliprect, tile_number, colr, yflip, xflip, x - 0x200, y);
+			r2_draw_one_sprite(bitmap, cliprect, tile_number, colr, yflip, xflip, x, y - 0x200);
+			r2_draw_one_sprite(bitmap, cliprect, tile_number, colr, yflip, xflip, x - 0x200, y - 0x200);
+			tile_number++;
+		}
+	}
+}
+
+static UINT16 r2_spr_buckets[4][512];
+static int r2_spr_bucket_counts[4];
+
+static void r2_build_sprite_buckets(void)
+{
+	const UINT8 *base = buffered_spriteram;
+	size_t off;
+
+	r2_spr_bucket_counts[0] = 0;
+	r2_spr_bucket_counts[1] = 0;
+	r2_spr_bucket_counts[2] = 0;
+	r2_spr_bucket_counts[3] = 0;
+
+	if (!base || spriteram_size < 8 || !Machine->gfx[2]) return;
+	if (r2_video_enable() & 0x10) return;
+
+	off = (spriteram_size - 8) & ~(size_t)7;
+	for (;;)
+	{
+		int tile_number = r2_spr_word(base + off + 2);
+		if (tile_number != 0)
+		{
+			int pri = (r2_spr_word(base + off) >> 6) & 3;
+			if (r2_spr_bucket_counts[pri] < 512)
+				r2_spr_buckets[pri][r2_spr_bucket_counts[pri]++] = (UINT16)off;
+		}
+		if (off == 0) break;
+		off -= 8;
+	}
+}
+
+static void draw_sprites_bucket(struct mame_bitmap *bitmap, const struct rectangle *cliprect, int priority)
+{
+	const UINT8 *base = buffered_spriteram;
+	int i, cnt = r2_spr_bucket_counts[priority];
+
+	if (!cnt || !base) return;
+	for (i = 0; i < cnt; ++i)
+		r2_draw_sprite_entry(bitmap, cliprect, base + r2_spr_buckets[priority][i]);
+}
+
 static void draw_sprites(struct mame_bitmap *bitmap, const struct rectangle *cliprect, int priority)
 {
 	/* The SEI25x reads the snapshot latched by the write to 0x68e, not
@@ -128,42 +202,13 @@ static void draw_sprites(struct mame_bitmap *bitmap, const struct rectangle *cli
 
 	while (source >= base)
 	{
-		UINT16 a = r2_spr_word(source + 0);
 		int tile_number = r2_spr_word(source + 2);
-		int sx = r2_spr_word(source + 4);
-		int sy = r2_spr_word(source + 6);
-		int ytlim = ((a >> 12) & 7) + 1;
-		int xtlim = ((a >> 8) & 7) + 1;
-		int xflip = (a >> 15) & 1;
-		int yflip = (a >> 11) & 1;
-		int colr = a & 0x3f;
-		int pri = (a >> 6) & 3;
-		int xstep = 16, ystep = 16;
-		int xt, yt;
-
 		/* Code zero marks an empty/control entry (including the sprite-RAM
 		 * header), not drawable tile zero. Match MAME's SEI25x sprite device
 		 * and reject the whole entry before expanding its size fields. Drawing
 		 * it can leave a block at (0,0), the lower-left corner after ROT270. */
-		if (tile_number != 0 && pri == priority)
-		{
-			if (xflip) { ystep = -16; sy += ytlim * 16 - 16; }
-			if (yflip) { xstep = -16; sx += xtlim * 16 - 16; }
-
-			for (xt = 0; xt < xtlim; ++xt)
-			{
-				for (yt = 0; yt < ytlim; ++yt)
-				{
-					int x = (sx + xstep * xt) & 0x1ff;
-					int y = (sy + ystep * yt) & 0x1ff;
-					r2_draw_one_sprite(bitmap, cliprect, tile_number, colr, yflip, xflip, x, y);
-					r2_draw_one_sprite(bitmap, cliprect, tile_number, colr, yflip, xflip, x - 0x200, y);
-					r2_draw_one_sprite(bitmap, cliprect, tile_number, colr, yflip, xflip, x, y - 0x200);
-					r2_draw_one_sprite(bitmap, cliprect, tile_number, colr, yflip, xflip, x - 0x200, y - 0x200);
-					tile_number++;
-				}
-			}
-		}
+		if (tile_number != 0 && (((r2_spr_word(source + 0) >> 6) & 3) == priority))
+			r2_draw_sprite_entry(bitmap, cliprect, source);
 
 		if (source == base) break;
 		source -= 8;
@@ -284,15 +329,18 @@ VIDEO_UPDATE(raiden2)
 	sx = r2_scroll[8] | (r2_scroll[9] << 8); sy = r2_scroll[10] | (r2_scroll[11] << 8);
 	tilemap_set_scrollx(foreground_layer, 0, sx & 0x1ff); tilemap_set_scrolly(foreground_layer, 0, sy & 0x1ff);
 
-	/* Priority order follows the later working implementation. */
-	draw_sprites(bitmap, cliprect, 0);
+	/* Priority order follows the later working implementation.
+	 * Bucket non-empty sprites once per frame instead of scanning 4 KiB four times. */
+	r2_build_sprite_buckets();
+	draw_sprites_bucket(bitmap, cliprect, 0);
 	if (!(r2_video_enable() & 0x01)) tilemap_draw(bitmap, cliprect, background_layer, 0, 0);
-	draw_sprites(bitmap, cliprect, 1);
+	draw_sprites_bucket(bitmap, cliprect, 1);
 	if (!(r2_video_enable() & 0x02)) tilemap_draw(bitmap, cliprect, midground_layer, 0, 0);
-	draw_sprites(bitmap, cliprect, 2);
+	draw_sprites_bucket(bitmap, cliprect, 2);
 	if (!(r2_video_enable() & 0x04)) tilemap_draw(bitmap, cliprect, foreground_layer, 0, 0);
-	draw_sprites(bitmap, cliprect, 3);
+	draw_sprites_bucket(bitmap, cliprect, 3);
 	if (!(r2_video_enable() & 0x08)) tilemap_draw(bitmap, cliprect, text_layer, 0, 0);
+	(void)draw_sprites;
 	r2_debug_video(bitmap, cliprect);
 }
 

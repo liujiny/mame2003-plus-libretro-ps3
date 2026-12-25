@@ -308,6 +308,33 @@ int main(void)
     CHECK(draw_count == 0);
     puts("PASS: complete latched list, including the final slot, and short-buffer guard");
 
+    /* Verify single-pass priority bucketing matches 4-pass draw_sprites identically. */
+    reset();
+    sprite(0x000, 0x0000, 0x0000, 10, 10); /* zero-code skipped */
+    sprite(0x008, 0x00c5, 0x1001, 20, 30); /* pri 3 */
+    sprite(0x010, 0x0042, 0x1002, 40, 50); /* pri 1 */
+    sprite(0x018, 0x0001, 0x1003, 60, 70); /* pri 0 */
+    sprite(0x020, 0x0083, 0x1004, 80, 90); /* pri 2 */
+    sprite(0x028, 0x00c6, 0x1005, 100, 110); /* pri 3, higher slot drawn first */
+    latch();
+    r2_build_sprite_buckets();
+    for (p = 0; p < 4; ++p)
+    {
+        struct draw_call ref_draws[32];
+        unsigned ref_cnt, k;
+        draw_count = 0;
+        draw_sprites(&bitmap, &visible, (int)p);
+        ref_cnt = draw_count;
+        CHECK(ref_cnt <= 32);
+        memcpy(ref_draws, draws, ref_cnt * sizeof(ref_draws[0]));
+        draw_count = 0;
+        draw_sprites_bucket(&bitmap, &visible, (int)p);
+        CHECK(draw_count == ref_cnt);
+        for (k = 0; k < ref_cnt; ++k)
+            CHECK(memcmp(&draws[k], &ref_draws[k], sizeof(ref_draws[0])) == 0);
+    }
+    puts("PASS: single-pass priority bucketing matches draw_sprites identically");
+
     /* Verify 0x068e triggers exactly one sprite latch per 16-bit write via r2_cop_w. */
     reset();
     r2_reset_cop();

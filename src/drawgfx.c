@@ -240,6 +240,193 @@ void decodechar(struct GfxElement *gfx,int num,const UINT8 *src,const struct Gfx
 	calc_penusage(gfx,num);
 }
 
+static void copy_vram_stage(UINT64 *stage_u64, const UINT8 *src, size_t len)
+{
+	UINT8 *dst = (UINT8 *)stage_u64;
+	if ((((size_t)src) & 7) == 0 && len >= 64)
+	{
+		const UINT64 *s64 = (const UINT64 *)src;
+		size_t n64 = len >> 6;
+		size_t i, done;
+		for (i = 0; i < n64; i++)
+		{
+			UINT64 a0 = s64[i * 8 + 0], a1 = s64[i * 8 + 1];
+			UINT64 a2 = s64[i * 8 + 2], a3 = s64[i * 8 + 3];
+			UINT64 a4 = s64[i * 8 + 4], a5 = s64[i * 8 + 5];
+			UINT64 a6 = s64[i * 8 + 6], a7 = s64[i * 8 + 7];
+			stage_u64[i * 8 + 0] = a0; stage_u64[i * 8 + 1] = a1;
+			stage_u64[i * 8 + 2] = a2; stage_u64[i * 8 + 3] = a3;
+			stage_u64[i * 8 + 4] = a4; stage_u64[i * 8 + 5] = a5;
+			stage_u64[i * 8 + 6] = a6; stage_u64[i * 8 + 7] = a7;
+		}
+		done = n64 << 6;
+		if (done < len)
+			memcpy(dst + done, src + done, len - done);
+	}
+	else
+	{
+		memcpy(dst, src, len);
+	}
+}
+
+static INLINE void decodechar_plane(struct GfxElement *gfx, int num,
+	const UINT8 *stage, int local_plane_bit_offs, int shiftedbit,
+	const struct GfxLayout *gl)
+{
+	const UINT32 *xoffset = gl->xoffset;
+	const UINT32 *yoffset = gl->yoffset;
+	UINT8 *dp = gfx->gfxdata + (size_t)num * gfx->char_modulo + (size_t)(gfx->height - 1) * gfx->line_modulo;
+	int x, y;
+
+	if (gfx->flags & GFX_PACKED)
+	{
+		y = gfx->height;
+		while (--y >= 0)
+		{
+			int offs2 = local_plane_bit_offs + (int)yoffset[y];
+			x = gfx->width / 2;
+			while (--x >= 0)
+			{
+				if (readbit(stage, offs2 + (int)xoffset[2 * x + 1]))
+					dp[x] |= shiftedbit << 4;
+				if (readbit(stage, offs2 + (int)xoffset[2 * x]))
+					dp[x] |= shiftedbit;
+			}
+			dp -= gfx->line_modulo;
+		}
+	}
+	else
+	{
+		y = gfx->height;
+		while (--y >= 0)
+		{
+			int offs2 = local_plane_bit_offs + (int)yoffset[y];
+			x = gfx->width;
+			while (--x >= 0)
+			{
+				if (readbit(stage, offs2 + (int)xoffset[x]))
+					dp[x] |= shiftedbit;
+			}
+			dp -= gfx->line_modulo;
+		}
+	}
+}
+
+static int decodegfx_staged(struct GfxElement *gfx, const UINT8 *src, const struct GfxLayout *gl)
+{
+	UINT64 stage_u64[512];
+	const UINT8 *stage = (const UINT8 *)stage_u64;
+	size_t min_x, max_x, min_y, max_y, min_xy, max_xy;
+	size_t min_po, max_po, min_all, max_all;
+	size_t all_span_bytes, plane_span_bytes;
+	int i, c, p;
+
+	if (gfx->total_elements <= 0 || gl->planes <= 0 || gfx->width <= 0 || gfx->height <= 0)
+		return 0;
+
+	min_x = max_x = gl->xoffset[0];
+	for (i = 1; i < gfx->width; i++)
+	{
+		size_t v = gl->xoffset[i];
+		if (v < min_x) min_x = v;
+		if (v > max_x) max_x = v;
+	}
+	min_y = max_y = gl->yoffset[0];
+	for (i = 1; i < gfx->height; i++)
+	{
+		size_t v = gl->yoffset[i];
+		if (v < min_y) min_y = v;
+		if (v > max_y) max_y = v;
+	}
+	min_xy = min_x + min_y;
+	max_xy = max_x + max_y;
+
+	min_po = max_po = gl->planeoffset[0];
+	for (p = 1; p < gl->planes; p++)
+	{
+		size_t v = gl->planeoffset[p];
+		if (v < min_po) min_po = v;
+		if (v > max_po) max_po = v;
+	}
+	min_all = min_po + min_xy;
+	max_all = max_po + max_xy;
+
+	all_span_bytes = ((max_all - min_all) >> 3) + 2;
+	plane_span_bytes = ((max_xy - min_xy) >> 3) + 2;
+
+	/* Fast path A: all planes of a character fit in one 4 KiB stack window (single ROM pass). */
+	if (all_span_bytes <= sizeof(stage_u64))
+	{
+		size_t total_end_byte = (((size_t)(gfx->total_elements - 1) * (size_t)gl->charincrement + max_all) >> 3) + 1;
+		size_t win_start = 0, win_len = 0;
+
+		for (c = 0; c < gfx->total_elements; c++)
+		{
+			size_t base_bit = (size_t)c * (size_t)gl->charincrement;
+			size_t lo = (base_bit + min_all) >> 3;
+			size_t hi = (base_bit + max_all) >> 3;
+
+			if (win_len == 0 || lo < win_start || hi >= win_start + win_len)
+			{
+				win_start = lo & ~(size_t)7;
+				if (hi - win_start >= sizeof(stage_u64))
+					win_start = lo;
+				win_len = total_end_byte - win_start;
+				if (win_len > sizeof(stage_u64))
+					win_len = sizeof(stage_u64);
+				copy_vram_stage(stage_u64, src + win_start, win_len);
+			}
+
+			memset(gfx->gfxdata + (size_t)c * gfx->char_modulo, 0, gfx->char_modulo);
+			for (p = 0; p < gl->planes; p++)
+			{
+				int local_bit = (int)((long)(base_bit + (size_t)gl->planeoffset[p]) - (long)(win_start << 3));
+				decodechar_plane(gfx, c, stage, local_bit, 1 << (gl->planes - 1 - p), gl);
+			}
+			calc_penusage(gfx, c);
+		}
+		return 1;
+	}
+
+	/* Fast path B: split-plane layouts (e.g. RGN_FRAC(1,2)/(1,4)) staged per plane in 4 KiB chunks. */
+	if (plane_span_bytes <= sizeof(stage_u64))
+	{
+		memset(gfx->gfxdata, 0, (size_t)gfx->total_elements * gfx->char_modulo);
+		for (p = 0; p < gl->planes; p++)
+		{
+			size_t po = (size_t)gl->planeoffset[p];
+			size_t plane_end_byte = (((size_t)(gfx->total_elements - 1) * (size_t)gl->charincrement + po + max_xy) >> 3) + 1;
+			int shiftedbit = 1 << (gl->planes - 1 - p);
+			size_t win_start = 0, win_len = 0;
+
+			for (c = 0; c < gfx->total_elements; c++)
+			{
+				size_t base_bit = (size_t)c * (size_t)gl->charincrement + po;
+				size_t lo = (base_bit + min_xy) >> 3;
+				size_t hi = (base_bit + max_xy) >> 3;
+
+				if (win_len == 0 || lo < win_start || hi >= win_start + win_len)
+				{
+					win_start = lo & ~(size_t)7;
+					if (hi - win_start >= sizeof(stage_u64))
+						win_start = lo;
+					win_len = plane_end_byte - win_start;
+					if (win_len > sizeof(stage_u64))
+						win_len = sizeof(stage_u64);
+					copy_vram_stage(stage_u64, src + win_start, win_len);
+				}
+
+				decodechar_plane(gfx, c, stage, (int)((long)base_bit - (long)(win_start << 3)), shiftedbit, gl);
+			}
+		}
+		for (c = 0; c < gfx->total_elements; c++)
+			calc_penusage(gfx, c);
+		return 1;
+	}
+
+	return 0;
+}
+
 
 struct GfxElement *decodegfx(const UINT8 *src,const struct GfxLayout *gl)
 {
@@ -301,8 +488,11 @@ struct GfxElement *decodegfx(const UINT8 *src,const struct GfxLayout *gl)
 			return 0;
 		}
 
-		for (c = 0;c < gfx->total_elements;c++)
-			decodechar(gfx,c,src,gl);
+		if (!decodegfx_staged(gfx, src, gl))
+		{
+			for (c = 0;c < gfx->total_elements;c++)
+				decodechar(gfx,c,src,gl);
+		}
 	}
 
 	return gfx;

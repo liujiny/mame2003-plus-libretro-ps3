@@ -457,11 +457,12 @@ void psikyosh_drawgfxzoom( struct mame_bitmap *dest_bmp,const struct GfxElement 
 		/* Start drawing */
 		if( gfx && gfx->colortable )
 		{
+			const pen_t *pal = &gfx->colortable[gfx->color_granularity * (color % gfx->total_colors)]; /* ASG 980209 */
+
 			for (ytile = ystart; ytile != yend; ytile += yinc )
 			{
 				for (xtile = xstart; xtile != xend; xtile += xinc )
 				{
-					const pen_t *pal = &gfx->colortable[gfx->color_granularity * (color % gfx->total_colors)]; /* ASG 980209 */
 					int source_base = ((code + code_offset++) % gfx->total_elements) * gfx->height;
 
 					int x_index_base, y_index, sx, sy, ex, ey;
@@ -507,65 +508,93 @@ void psikyosh_drawgfxzoom( struct mame_bitmap *dest_bmp,const struct GfxElement 
 						}
 					}
 
-					if( ex>sx )
+					if( ex>sx && ey>sy )
 					{ /* skip if inner loop doesn't draw anything */
 						int y;
 
 						/* case 1: TRANSPARENCY_PEN */
 						if (transparency == TRANSPARENCY_PEN)
 						{
+							UINT8 *source = ps3_psikyosh_source(gfx, source_base + y_index, packed_tile) + x_index_base;
+							UINT32 *dest = (UINT32 *)dest_bmp->base + sy*dest_bmp->rowpixels + sx;
+							int span = ex - sx;
+							int src_modulo = yinc*gfx->line_modulo - xinc*span;
+							int dst_modulo = dest_bmp->rowpixels - span;
+
 							if( z > 0 )
 							{
-								UINT8 *source = ps3_psikyosh_source(gfx, source_base + y_index, packed_tile) + x_index_base;
-								UINT32 *dest = (UINT32 *)dest_bmp->base + sy*dest_bmp->rowpixels + sx;
 								UINT16 *pri = (UINT16 *)z_bitmap->base + sy*z_bitmap->rowpixels + sx;
-								int src_modulo = yinc*gfx->line_modulo - xinc*(ex-sx);
-								int dst_modulo = dest_bmp->rowpixels - (ex-sx);
 
-								for( y=sy; y<ey; y++ )
+								if (!flipx)
 								{
-									int x;
-									for( x=sx; x<ex; x++ )
+									for( y=sy; y<ey; y++ )
 									{
-										if(z >= *pri)
+										int x;
+										for( x=0; x<span; x++ )
 										{
-											int c = *source;
-											if( c != transparent_color )
+											int c = source[x];
+											if( c != transparent_color && z >= pri[x] )
 											{
-												*dest = pal[c];
-												*pri = z;
+												dest[x] = pal[c];
+												pri[x] = z;
 											}
 										}
-										dest++;
-										pri++;
-										source += xinc;
+										dest += dest_bmp->rowpixels;
+										pri += z_bitmap->rowpixels;
+										source += yinc * gfx->line_modulo;
 									}
-									dest += dst_modulo;
-									pri += dst_modulo;
-									source += src_modulo;
+								}
+								else
+								{
+									for( y=sy; y<ey; y++ )
+									{
+										int x;
+										for( x=0; x<span; x++ )
+										{
+											int c = *source--;
+											if( c != transparent_color && z >= pri[x] )
+											{
+												dest[x] = pal[c];
+												pri[x] = z;
+											}
+										}
+										dest += dest_bmp->rowpixels;
+										pri += z_bitmap->rowpixels;
+										source += src_modulo;
+									}
 								}
 							}
 							else
 							{
-								UINT8 *source = ps3_psikyosh_source(gfx, source_base + y_index, packed_tile) + x_index_base;
-								UINT32 *dest = (UINT32 *)dest_bmp->base + sy*dest_bmp->rowpixels + sx;
-								int src_modulo = yinc*gfx->line_modulo - xinc*(ex-sx);
-								int dst_modulo = dest_bmp->rowpixels - (ex-sx);
-
-								for( y=sy; y<ey; y++ )
+								if (!flipx)
 								{
-									int x;
-									for( x=sx; x<ex; x++ )
+									for( y=sy; y<ey; y++ )
 									{
-										int c = *source;
-										if( c != transparent_color ) *dest = pal[c];
-
-										dest++;
-										source += xinc;
+										int x;
+										for( x=0; x<span; x++ )
+										{
+											int c = source[x];
+											if( c != transparent_color ) dest[x] = pal[c];
+										}
+										dest += dest_bmp->rowpixels;
+										source += yinc * gfx->line_modulo;
 									}
-									dest += dst_modulo;
-									source += src_modulo;
 								}
+								else
+								{
+									for( y=sy; y<ey; y++ )
+									{
+										int x;
+										for( x=0; x<span; x++ )
+										{
+											int c = *source--;
+											if( c != transparent_color ) dest[x] = pal[c];
+										}
+										dest += dest_bmp->rowpixels;
+										source += src_modulo;
+									}
+								}
+								(void)dst_modulo;
 							}
 						}
 
@@ -702,27 +731,6 @@ void psikyosh_drawgfxzoom( struct mame_bitmap *dest_bmp,const struct GfxElement 
 	}
 	else /* Zoomed */
 	{
-		/* Make a copy of complete sprite at top-left of zoom_bitmap */
-		/* Because I'm too slow to get it to work on the fly */
-		for(ytile=0; ytile<high; ytile++)
-		{
-			for(xtile=0; xtile<wide; xtile++)
-			{
-				int source_base = ((code + code_offset++) % gfx->total_elements) * gfx->height;
-				UINT8 *tile_source = ps3_psikyosh_source(gfx, source_base, packed_tile);
-				for( ypixel=0; ypixel<gfx->height; ypixel++ )
-				{
-					UINT8 *source = tile_source + ypixel * gfx->line_modulo;
-					UINT8 *dest = (UINT8 *)zoom_bitmap->line[ypixel + ytile*gfx->height];
-
-					for( xpixel=0; xpixel<gfx->width; xpixel++ )
-					{
-						dest[xpixel + xtile*gfx->width] = source[xpixel];
-					}
-				}
-			}
-		}
-
 		/* Start drawing */
 		if( gfx && gfx->colortable )
 		{
@@ -779,9 +787,26 @@ void psikyosh_drawgfxzoom( struct mame_bitmap *dest_bmp,const struct GfxElement 
 					}
 				}
 
-				if( ex>sx )
+				if( ex>sx && ey>sy )
 				{ /* skip if inner loop doesn't draw anything */
 					int y;
+
+					/* Make a copy of complete sprite at top-left of zoom_bitmap only when visible */
+					for(ytile=0; ytile<high; ytile++)
+					{
+						for(xtile=0; xtile<wide; xtile++)
+						{
+							int source_base = ((code + code_offset++) % gfx->total_elements) * gfx->height;
+							UINT8 *tile_source = ps3_psikyosh_source(gfx, source_base, packed_tile);
+							for( ypixel=0; ypixel<gfx->height; ypixel++ )
+							{
+								UINT8 *source = tile_source + ypixel * gfx->line_modulo;
+								UINT8 *dest = (UINT8 *)zoom_bitmap->line[ypixel + ytile*gfx->height];
+								memcpy(dest + xtile*gfx->width, source, gfx->width);
+							}
+						}
+					}
+					(void)xpixel;
 
 					/* case 1: TRANSPARENCY_PEN */
 					/* Note: adjusted to >>10 and draws from zoom_bitmap not gfx */
@@ -949,6 +974,29 @@ void psikyosh_drawgfxzoom( struct mame_bitmap *dest_bmp,const struct GfxElement 
 
 #define SPRITE_PRI(n) (((psikyosh_vidregs[2] << (4*n)) & 0xf0000000 ) >> 28)
 
+static UINT16 ps_pri_buckets[8][0x400];
+static int ps_pri_counts[8];
+
+static void psikyosh_build_sprite_buckets(void)
+{
+	data32_t *src = buffered_spriteram32;
+	data16_t *list = (data16_t *)src + 0x3800/2;
+	int listcntr;
+
+	memset(ps_pri_counts, 0, sizeof(ps_pri_counts));
+	for (listcntr = 0; listcntr < 0x800/2; listcntr++)
+	{
+		data32_t listdat = list[BYTE_XOR_BE(listcntr)];
+		data32_t sprnum = (listdat & 0x03ff) * 4;
+		data32_t pri = (src[sprnum+1] & 0x00003000) >> 12;
+		pri = SPRITE_PRI(pri);
+		if (pri < 8)
+			ps_pri_buckets[pri][ps_pri_counts[pri]++] = (UINT16)listcntr;
+		if (listdat & 0x4000)
+			break;
+	}
+}
+
 static void psikyosh_drawsprites( struct mame_bitmap *bitmap, const struct rectangle *cliprect, UINT8 req_pri )
 {
 	/*- Sprite Format 0x0000 - 0x37ff -**
@@ -984,22 +1032,19 @@ static void psikyosh_drawsprites( struct mame_bitmap *bitmap, const struct recta
 	const struct GfxElement *gfx;
 	data32_t *src = buffered_spriteram32; /* Use buffered spriteram */
 	data16_t *list = (data16_t *)src + 0x3800/2;
-	data16_t listlen=0x800/2, listcntr=0;
 	data16_t *zoom_table = (data16_t *)psikyosh_zoomram;
 	data8_t  *alpha_table = (data8_t *)psikyosh_vidregs;
+	int bidx, bcnt = (req_pri < 8) ? ps_pri_counts[req_pri] : 0;
 
-	while( listcntr < listlen )
+	for( bidx = 0; bidx < bcnt; bidx++ )
 	{
+		data16_t listcntr = ps_pri_buckets[req_pri][bidx];
 		data32_t listdat, sprnum, xpos, ypos, high, wide, flpx, flpy, zoomx, zoomy, tnum, colr, dpth;
-		data32_t pri, alpha, alphamap, trans;
+		data32_t alpha, alphamap, trans;
 
 		listdat = list[BYTE_XOR_BE(listcntr)];
 		sprnum = (listdat & 0x03ff) * 4;
 
-		pri  = (src[sprnum+1] & 0x00003000) >> 12; /* & 0x00007000/0x00003000 ?*/
-		pri = SPRITE_PRI(pri);
-
-		if(pri == req_pri)
 		{
 			ypos = (src[sprnum+0] & 0x03ff0000) >> 16;
 			xpos = (src[sprnum+0] & 0x000003ff) >> 00;
@@ -1069,8 +1114,6 @@ static void psikyosh_drawsprites( struct mame_bitmap *bitmap, const struct recta
 			}
 			/* end drawing */
 		}
-		listcntr++;
-		if (listdat & 0x4000) break;
 	}
 }
 
@@ -1168,6 +1211,7 @@ VIDEO_UPDATE( psikyosh ) /* Note the z-buffer on each sprite to get correct prio
 	fillbitmap(bitmap,get_black_pen(),cliprect);
 	fillbitmap(z_bitmap,0,cliprect); /* z-buffer */
 	psikyosh_prelineblend(bitmap, cliprect);
+	psikyosh_build_sprite_buckets();
 	for (i=0; i<=7; i++) {
 		psikyosh_drawsprites(bitmap, cliprect, i);
 		psikyosh_drawbackground(bitmap, cliprect, i);

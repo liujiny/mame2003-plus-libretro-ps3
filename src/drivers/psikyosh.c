@@ -168,17 +168,6 @@ static struct GfxLayout layout_16x16x8 =
 	16*16*8
 };
 
-#ifdef __PS3__
-int ps3_psikyosh_compact_gfx(void)
-{
-	/* MachineDriver is copied while starting a game; matching the live
-	 * driver name is stable across that copy and covers the Psikyo 5 set. */
-	return Machine && Machine->gamedrv && Machine->gamedrv->name &&
-		(!strcmp(Machine->gamedrv->name, (const char[]){'g','u','n','b','i','r','d','2',0}) ||
-		 !strcmp(Machine->gamedrv->name, (const char[]){'g','u','n','b','i','r','d','2','a',0}));
-}
-#endif
-
 static struct GfxDecodeInfo gfxdecodeinfo[] =
 {
 	{ REGION_GFX1, 0, &layout_16x16x4, 0x000, 0x100 }, /* 4bpp tiles*/

@@ -24,6 +24,8 @@ static UINT16 r2_cop_hit_status, r2_cop_hit_baseadr, r2_cop_hit_val_stat;
 static INT16 r2_cop_hit_val[3];
 static UINT32 r2_cop_sort_ram_addr, r2_cop_sort_lookup;
 static UINT16 r2_cop_sort_param;
+static double r2_sin_lut[256], r2_cos_lut[256];
+static int r2_trig_lut_ready;
 
 struct r2_collision_info
 {
@@ -102,6 +104,17 @@ static void r2_reset_cop(void)
 	memset(r2_cop_hit_val, 0, sizeof(r2_cop_hit_val));
 	r2_cop_sort_ram_addr = r2_cop_sort_lookup = 0;
 	r2_cop_sort_param = 0;
+	if (!r2_trig_lut_ready)
+	{
+		int i;
+		for (i = 0; i < 256; ++i)
+		{
+			double angle = i * M_PI / 128.0;
+			r2_sin_lut[i] = sin(angle);
+			r2_cos_lut[i] = cos(angle);
+		}
+		r2_trig_lut_ready = 1;
+	}
 }
 
 static void r2_itoa_compute(void)
@@ -204,7 +217,6 @@ static void r2_cop_command(int offset, UINT16 data)
 {
 	INT32 dx, dy, delta, div, raw_angle, amp, res;
 	UINT32 ppos, npos, v1, v2, v3;
-	double angle;
 	offset /= 2;
 	r2_cop_status &= 0x7fff;
 
@@ -273,18 +285,16 @@ static void r2_cop_command(int offset, UINT16 data)
 			break;
 		case 0x8100:
 			raw_angle = r2_mem_r16(r2_cop_regs[0] + 0x34) & 0xff;
-			angle = raw_angle * M_PI / 128.0;
 			amp = (65536 >> 5) * (r2_mem_r16(r2_cop_regs[0] + 0x36) & 0xff);
 			if (raw_angle == 0xc0) amp *= 2;
-			res = ((INT32)(amp * sin(angle))) << r2_cop_scale;
+			res = (INT32)((UINT32)(INT32)(amp * r2_sin_lut[raw_angle]) << r2_cop_scale);
 			r2_mem_w32(r2_cop_regs[0] + 16, (UINT32)res);
 			break;
 		case 0x8900:
 			raw_angle = r2_mem_r16(r2_cop_regs[0] + 0x34) & 0xff;
-			angle = raw_angle * M_PI / 128.0;
 			amp = (65536 >> 5) * (r2_mem_r16(r2_cop_regs[0] + 0x36) & 0xff);
 			if (raw_angle == 0x80) amp *= 2;
-			res = ((INT32)(amp * cos(angle))) << r2_cop_scale;
+			res = (INT32)((UINT32)(INT32)(amp * r2_cos_lut[raw_angle]) << r2_cop_scale);
 			r2_mem_w32(r2_cop_regs[0] + 20, (UINT32)res);
 			break;
 		case 0x5205: case 0x5a05:

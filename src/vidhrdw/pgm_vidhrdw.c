@@ -8,156 +8,205 @@ extern data16_t *pgm_mainram, *pgm_bg_videoram, *pgm_tx_videoram, *pgm_videoregs
 static struct tilemap *pgm_tx_tilemap, *pgm_bg_tilemap;
 static UINT16 *sprite_bitmap;
 static data16_t *pgm_spritebufferram; /* buffered spriteram*/
+static UINT8 sprite_row_dirty[224];
+static int sprite_dirty_min_y = 224;
+static int sprite_dirty_max_y = -1;
+
+static INLINE unsigned pgm_popcount16(UINT16 x)
+{
+#if defined(__GNUC__) || defined(__clang__)
+	return (unsigned)__builtin_popcount((unsigned)x);
+#else
+	x = (UINT16)((x & 0x5555U) + ((x >> 1) & 0x5555U));
+	x = (UINT16)((x & 0x3333U) + ((x >> 2) & 0x3333U));
+	x = (UINT16)((x & 0x0f0fU) + ((x >> 4) & 0x0f0fU));
+	return (unsigned)((x + (x >> 8)) & 0x1fU);
+#endif
+}
+
+static void pgm_clear_dirty_sprite_rows(void)
+{
+	int y;
+	if (sprite_dirty_min_y > sprite_dirty_max_y)
+		return;
+	for (y = sprite_dirty_min_y; y <= sprite_dirty_max_y; y++)
+	{
+		if (sprite_row_dirty[y])
+		{
+			UINT64 *row64 = (UINT64 *)&sprite_bitmap[y * (448 + 32 + 32)];
+			int i;
+			for (i = 0; i < (448 + 32 + 32) / 4; i++)
+				row64[i] = 0x0400040004000400ULL;
+			sprite_row_dirty[y] = 0;
+		}
+	}
+	sprite_dirty_min_y = 224;
+	sprite_dirty_max_y = -1;
+}
+
+static INLINE void pgm_mark_sprite_row_dirty(int y)
+{
+	sprite_row_dirty[y] = 1;
+	if (y < sprite_dirty_min_y) sprite_dirty_min_y = y;
+	if (y > sprite_dirty_max_y) sprite_dirty_max_y = y;
+}
 
 /* Sprites - These are a pain! */
 
 
 static void pgm_drawsprite(int wide, int high, int xpos, int ypos, int palt, int boffset, int flip)
 {
-	int xcnt, ycnt, offset, xdrawpos, ydrawpos;
+	int xcnt, ycnt, xdrawpos, ydrawpos;
 
-	data8_t *bdata    = memory_region       ( REGION_GFX4 );
-	size_t  bdatasize = memory_region_length( REGION_GFX4 )-1;
-	data8_t *adata    = pgm_sprite_a_region;
-	size_t  adatasize = pgm_sprite_a_region_allocate-1;
-	size_t  colourbytes = pgm_sprite_a_region_size;
+	const data8_t *bdata = memory_region(REGION_GFX4);
+	size_t bdatasize = memory_region_length(REGION_GFX4) - 1;
+	const data8_t *adata = pgm_sprite_a_region;
+	size_t adatasize = pgm_sprite_a_region_allocate - 1;
+	size_t colourbytes = pgm_sprite_a_region_size;
+	UINT16 palt_base = (UINT16)(palt * 32);
 
 	data16_t *dest;
 	data16_t msk;
-
 	data32_t aoffset;
-	int draw;
+	int yflip = flip & 0x02;
+	int xflip = flip & 0x01;
 
-	aoffset = (bdata[(boffset+3) & bdatasize] << 24) | (bdata[(boffset+2) & bdatasize] << 16) | (bdata[(boffset+1) & bdatasize] << 8) | (bdata[(boffset+0) & bdatasize] << 0);
-	aoffset = aoffset >> 2; aoffset *= 3;
-
-/* 	if(aoffset)	logerror ("aoffset %08x boffset %08x\n",aoffset,boffset);*/
-
+	aoffset = (bdata[(boffset+3) & bdatasize] << 24) |
+	          (bdata[(boffset+2) & bdatasize] << 16) |
+	          (bdata[(boffset+1) & bdatasize] << 8)  |
+	          (bdata[(boffset+0) & bdatasize] << 0);
+	aoffset = (aoffset >> 2) * 3;
 	boffset += 4; /* because the first dword is the a data offset */
-	if (!(flip & 0x02)) { /* NO Y FLIP */
-		for (ycnt = 0 ; ycnt < high ; ycnt++) {
-			ydrawpos = ypos + ycnt;
 
-			if (!(flip & 0x01)) { /* NO FLIPPING */
-				for (xcnt = 0 ; xcnt < wide ; xcnt++) {
-					xdrawpos = xpos + (xcnt*16)+32;
-					draw = 0; if ( (xdrawpos > 0) && (xdrawpos < 448+32) && (ydrawpos >= 0) && (ydrawpos < 224) ) draw = 1;
-					/* Draw Code */
+	for (ycnt = 0; ycnt < high; ycnt++)
+	{
+		int row_wrote = 0;
+		ydrawpos = ypos + (yflip ? (high - 1 - ycnt) : ycnt);
+
+		/* Off-screen vertically: advance aoffset & boffset via popcount without pixel loops */
+		if (ydrawpos < 0 || ydrawpos >= 224)
+		{
+			for (xcnt = 0; xcnt < wide; xcnt++)
+			{
+				msk = (data16_t)((bdata[(boffset+0) & bdatasize] << 8) | bdata[(boffset+1) & bdatasize]);
+				if (msk != 0xffff)
+					aoffset += pgm_popcount16((UINT16)~msk);
+				boffset += 2;
+			}
+			continue;
+		}
+
+		for (xcnt = 0; xcnt < wide; xcnt++)
+		{
+			int bx = xflip ? (wide - 1 - xcnt) : xcnt;
+			msk = (data16_t)((bdata[(boffset+0) & bdatasize] << 8) | bdata[(boffset+1) & bdatasize]);
+			boffset += 2;
+
+			if (msk == 0xffff)
+				continue;
+
+			xdrawpos = xpos + (bx * 16) + 32;
+			if (xdrawpos <= 0 || xdrawpos >= 448 + 32)
+			{
+				aoffset += pgm_popcount16((UINT16)~msk);
+				continue;
+			}
+
+			dest = &sprite_bitmap[xdrawpos + (448 + 32 + 32) * ydrawpos];
+			row_wrote = 1;
+
+			{
+				size_t ao = aoffset & adatasize;
+				int fast = (ao + 16 <= colourbytes) && (ao + 16 <= adatasize + 1);
+				if (!xflip)
+				{
+					if (fast)
 					{
-						offset = xdrawpos + ((448+32+32) * ydrawpos);
-						dest = &sprite_bitmap[offset];
-						msk = (( bdata[(boffset+0) & bdatasize] << 8) |( bdata[(boffset+1) & bdatasize] << 0) );
-						if (!(msk & 0x0100)) { if (draw)  dest[0]  = pgm_sprite_colour(adata, adatasize, colourbytes, aoffset)+ palt*32;aoffset++; }
-						if (!(msk & 0x0200)) { if (draw)  dest[1]  = pgm_sprite_colour(adata, adatasize, colourbytes, aoffset)+ palt*32;aoffset++; }
-						if (!(msk & 0x0400)) { if (draw)  dest[2]  = pgm_sprite_colour(adata, adatasize, colourbytes, aoffset)+ palt*32;aoffset++; }
-						if (!(msk & 0x0800)) { if (draw)  dest[3]  = pgm_sprite_colour(adata, adatasize, colourbytes, aoffset)+ palt*32;aoffset++; }
-						if (!(msk & 0x1000)) { if (draw)  dest[4]  = pgm_sprite_colour(adata, adatasize, colourbytes, aoffset)+ palt*32;aoffset++; }
-						if (!(msk & 0x2000)) { if (draw)  dest[5]  = pgm_sprite_colour(adata, adatasize, colourbytes, aoffset)+ palt*32;aoffset++; }
-						if (!(msk & 0x4000)) { if (draw)  dest[6]  = pgm_sprite_colour(adata, adatasize, colourbytes, aoffset)+ palt*32;aoffset++; }
-						if (!(msk & 0x8000)) { if (draw)  dest[7]  = pgm_sprite_colour(adata, adatasize, colourbytes, aoffset)+ palt*32;aoffset++; }
-						if (!(msk & 0x0001)) { if (draw)  dest[8]  = pgm_sprite_colour(adata, adatasize, colourbytes, aoffset)+ palt*32;aoffset++; }
-						if (!(msk & 0x0002)) { if (draw)  dest[9]  = pgm_sprite_colour(adata, adatasize, colourbytes, aoffset)+ palt*32;aoffset++; }
-						if (!(msk & 0x0004)) { if (draw)  dest[10] = pgm_sprite_colour(adata, adatasize, colourbytes, aoffset)+ palt*32;aoffset++; }
-						if (!(msk & 0x0008)) { if (draw)  dest[11] = pgm_sprite_colour(adata, adatasize, colourbytes, aoffset)+ palt*32;aoffset++; }
-						if (!(msk & 0x0010)) { if (draw)  dest[12] = pgm_sprite_colour(adata, adatasize, colourbytes, aoffset)+ palt*32;aoffset++; }
-						if (!(msk & 0x0020)) { if (draw)  dest[13] = pgm_sprite_colour(adata, adatasize, colourbytes, aoffset)+ palt*32;aoffset++; }
-						if (!(msk & 0x0040)) { if (draw)  dest[14] = pgm_sprite_colour(adata, adatasize, colourbytes, aoffset)+ palt*32;aoffset++; }
-						if (!(msk & 0x0080)) { if (draw)  dest[15] = pgm_sprite_colour(adata, adatasize, colourbytes, aoffset)+ palt*32;aoffset++; }
+						const data8_t *ap = adata + ao;
+						if (!(msk & 0x0100)) { dest[0]  = *ap++ + palt_base; aoffset++; }
+						if (!(msk & 0x0200)) { dest[1]  = *ap++ + palt_base; aoffset++; }
+						if (!(msk & 0x0400)) { dest[2]  = *ap++ + palt_base; aoffset++; }
+						if (!(msk & 0x0800)) { dest[3]  = *ap++ + palt_base; aoffset++; }
+						if (!(msk & 0x1000)) { dest[4]  = *ap++ + palt_base; aoffset++; }
+						if (!(msk & 0x2000)) { dest[5]  = *ap++ + palt_base; aoffset++; }
+						if (!(msk & 0x4000)) { dest[6]  = *ap++ + palt_base; aoffset++; }
+						if (!(msk & 0x8000)) { dest[7]  = *ap++ + palt_base; aoffset++; }
+						if (!(msk & 0x0001)) { dest[8]  = *ap++ + palt_base; aoffset++; }
+						if (!(msk & 0x0002)) { dest[9]  = *ap++ + palt_base; aoffset++; }
+						if (!(msk & 0x0004)) { dest[10] = *ap++ + palt_base; aoffset++; }
+						if (!(msk & 0x0008)) { dest[11] = *ap++ + palt_base; aoffset++; }
+						if (!(msk & 0x0010)) { dest[12] = *ap++ + palt_base; aoffset++; }
+						if (!(msk & 0x0020)) { dest[13] = *ap++ + palt_base; aoffset++; }
+						if (!(msk & 0x0040)) { dest[14] = *ap++ + palt_base; aoffset++; }
+						if (!(msk & 0x0080)) { dest[15] = *ap++ + palt_base; aoffset++; }
 					}
-					boffset+=2;
+					else
+					{
+						if (!(msk & 0x0100)) { dest[0]  = pgm_sprite_colour(adata, adatasize, colourbytes, aoffset) + palt_base; aoffset++; }
+						if (!(msk & 0x0200)) { dest[1]  = pgm_sprite_colour(adata, adatasize, colourbytes, aoffset) + palt_base; aoffset++; }
+						if (!(msk & 0x0400)) { dest[2]  = pgm_sprite_colour(adata, adatasize, colourbytes, aoffset) + palt_base; aoffset++; }
+						if (!(msk & 0x0800)) { dest[3]  = pgm_sprite_colour(adata, adatasize, colourbytes, aoffset) + palt_base; aoffset++; }
+						if (!(msk & 0x1000)) { dest[4]  = pgm_sprite_colour(adata, adatasize, colourbytes, aoffset) + palt_base; aoffset++; }
+						if (!(msk & 0x2000)) { dest[5]  = pgm_sprite_colour(adata, adatasize, colourbytes, aoffset) + palt_base; aoffset++; }
+						if (!(msk & 0x4000)) { dest[6]  = pgm_sprite_colour(adata, adatasize, colourbytes, aoffset) + palt_base; aoffset++; }
+						if (!(msk & 0x8000)) { dest[7]  = pgm_sprite_colour(adata, adatasize, colourbytes, aoffset) + palt_base; aoffset++; }
+						if (!(msk & 0x0001)) { dest[8]  = pgm_sprite_colour(adata, adatasize, colourbytes, aoffset) + palt_base; aoffset++; }
+						if (!(msk & 0x0002)) { dest[9]  = pgm_sprite_colour(adata, adatasize, colourbytes, aoffset) + palt_base; aoffset++; }
+						if (!(msk & 0x0004)) { dest[10] = pgm_sprite_colour(adata, adatasize, colourbytes, aoffset) + palt_base; aoffset++; }
+						if (!(msk & 0x0008)) { dest[11] = pgm_sprite_colour(adata, adatasize, colourbytes, aoffset) + palt_base; aoffset++; }
+						if (!(msk & 0x0010)) { dest[12] = pgm_sprite_colour(adata, adatasize, colourbytes, aoffset) + palt_base; aoffset++; }
+						if (!(msk & 0x0020)) { dest[13] = pgm_sprite_colour(adata, adatasize, colourbytes, aoffset) + palt_base; aoffset++; }
+						if (!(msk & 0x0040)) { dest[14] = pgm_sprite_colour(adata, adatasize, colourbytes, aoffset) + palt_base; aoffset++; }
+						if (!(msk & 0x0080)) { dest[15] = pgm_sprite_colour(adata, adatasize, colourbytes, aoffset) + palt_base; aoffset++; }
+					}
 				}
-			} else { /* X FLIPPING */
-				for (xcnt = wide-1 ; xcnt >= 0 ; xcnt--) {
-					xdrawpos = xpos + (xcnt*16)+32;
-					draw = 0; if ( (xdrawpos > 0) && (xdrawpos < 448+32) && (ydrawpos >= 0) && (ydrawpos < 224) ) draw = 1;
-					/* Draw Code */
+				else
+				{
+					if (fast)
 					{
-						offset = xdrawpos + ((448+32+32) * ydrawpos);
-						dest = &sprite_bitmap[offset];
-						msk = (( bdata[(boffset+0) & bdatasize] << 8) |( bdata[(boffset+1) & bdatasize] << 0) );
-						if (!(msk & 0x0100)) { if (draw)  dest[15]  = pgm_sprite_colour(adata, adatasize, colourbytes, aoffset)+ palt*32;aoffset++; }
-						if (!(msk & 0x0200)) { if (draw)  dest[14]  = pgm_sprite_colour(adata, adatasize, colourbytes, aoffset)+ palt*32;aoffset++; }
-						if (!(msk & 0x0400)) { if (draw)  dest[13]  = pgm_sprite_colour(adata, adatasize, colourbytes, aoffset)+ palt*32;aoffset++; }
-						if (!(msk & 0x0800)) { if (draw)  dest[12]  = pgm_sprite_colour(adata, adatasize, colourbytes, aoffset)+ palt*32;aoffset++; }
-						if (!(msk & 0x1000)) { if (draw)  dest[11]  = pgm_sprite_colour(adata, adatasize, colourbytes, aoffset)+ palt*32;aoffset++; }
-						if (!(msk & 0x2000)) { if (draw)  dest[10]  = pgm_sprite_colour(adata, adatasize, colourbytes, aoffset)+ palt*32;aoffset++; }
-						if (!(msk & 0x4000)) { if (draw)  dest[9]  = pgm_sprite_colour(adata, adatasize, colourbytes, aoffset)+ palt*32;aoffset++; }
-						if (!(msk & 0x8000)) { if (draw)  dest[8]  = pgm_sprite_colour(adata, adatasize, colourbytes, aoffset)+ palt*32;aoffset++; }
-						if (!(msk & 0x0001)) { if (draw)  dest[7]  = pgm_sprite_colour(adata, adatasize, colourbytes, aoffset)+ palt*32;aoffset++; }
-						if (!(msk & 0x0002)) { if (draw)  dest[6]  = pgm_sprite_colour(adata, adatasize, colourbytes, aoffset)+ palt*32;aoffset++; }
-						if (!(msk & 0x0004)) { if (draw)  dest[5] = pgm_sprite_colour(adata, adatasize, colourbytes, aoffset)+ palt*32;aoffset++; }
-						if (!(msk & 0x0008)) { if (draw)  dest[4] = pgm_sprite_colour(adata, adatasize, colourbytes, aoffset)+ palt*32;aoffset++; }
-						if (!(msk & 0x0010)) { if (draw)  dest[3] = pgm_sprite_colour(adata, adatasize, colourbytes, aoffset)+ palt*32;aoffset++; }
-						if (!(msk & 0x0020)) { if (draw)  dest[2] = pgm_sprite_colour(adata, adatasize, colourbytes, aoffset)+ palt*32;aoffset++; }
-						if (!(msk & 0x0040)) { if (draw)  dest[1] = pgm_sprite_colour(adata, adatasize, colourbytes, aoffset)+ palt*32;aoffset++; }
-						if (!(msk & 0x0080)) { if (draw)  dest[0] = pgm_sprite_colour(adata, adatasize, colourbytes, aoffset)+ palt*32;aoffset++; }
+						const data8_t *ap = adata + ao;
+						if (!(msk & 0x0100)) { dest[15] = *ap++ + palt_base; aoffset++; }
+						if (!(msk & 0x0200)) { dest[14] = *ap++ + palt_base; aoffset++; }
+						if (!(msk & 0x0400)) { dest[13] = *ap++ + palt_base; aoffset++; }
+						if (!(msk & 0x0800)) { dest[12] = *ap++ + palt_base; aoffset++; }
+						if (!(msk & 0x1000)) { dest[11] = *ap++ + palt_base; aoffset++; }
+						if (!(msk & 0x2000)) { dest[10] = *ap++ + palt_base; aoffset++; }
+						if (!(msk & 0x4000)) { dest[9]  = *ap++ + palt_base; aoffset++; }
+						if (!(msk & 0x8000)) { dest[8]  = *ap++ + palt_base; aoffset++; }
+						if (!(msk & 0x0001)) { dest[7]  = *ap++ + palt_base; aoffset++; }
+						if (!(msk & 0x0002)) { dest[6]  = *ap++ + palt_base; aoffset++; }
+						if (!(msk & 0x0004)) { dest[5]  = *ap++ + palt_base; aoffset++; }
+						if (!(msk & 0x0008)) { dest[4]  = *ap++ + palt_base; aoffset++; }
+						if (!(msk & 0x0010)) { dest[3]  = *ap++ + palt_base; aoffset++; }
+						if (!(msk & 0x0020)) { dest[2]  = *ap++ + palt_base; aoffset++; }
+						if (!(msk & 0x0040)) { dest[1]  = *ap++ + palt_base; aoffset++; }
+						if (!(msk & 0x0080)) { dest[0]  = *ap++ + palt_base; aoffset++; }
 					}
-					boffset+=2;
+					else
+					{
+						if (!(msk & 0x0100)) { dest[15] = pgm_sprite_colour(adata, adatasize, colourbytes, aoffset) + palt_base; aoffset++; }
+						if (!(msk & 0x0200)) { dest[14] = pgm_sprite_colour(adata, adatasize, colourbytes, aoffset) + palt_base; aoffset++; }
+						if (!(msk & 0x0400)) { dest[13] = pgm_sprite_colour(adata, adatasize, colourbytes, aoffset) + palt_base; aoffset++; }
+						if (!(msk & 0x0800)) { dest[12] = pgm_sprite_colour(adata, adatasize, colourbytes, aoffset) + palt_base; aoffset++; }
+						if (!(msk & 0x1000)) { dest[11] = pgm_sprite_colour(adata, adatasize, colourbytes, aoffset) + palt_base; aoffset++; }
+						if (!(msk & 0x2000)) { dest[10] = pgm_sprite_colour(adata, adatasize, colourbytes, aoffset) + palt_base; aoffset++; }
+						if (!(msk & 0x4000)) { dest[9]  = pgm_sprite_colour(adata, adatasize, colourbytes, aoffset) + palt_base; aoffset++; }
+						if (!(msk & 0x8000)) { dest[8]  = pgm_sprite_colour(adata, adatasize, colourbytes, aoffset) + palt_base; aoffset++; }
+						if (!(msk & 0x0001)) { dest[7]  = pgm_sprite_colour(adata, adatasize, colourbytes, aoffset) + palt_base; aoffset++; }
+						if (!(msk & 0x0002)) { dest[6]  = pgm_sprite_colour(adata, adatasize, colourbytes, aoffset) + palt_base; aoffset++; }
+						if (!(msk & 0x0004)) { dest[5]  = pgm_sprite_colour(adata, adatasize, colourbytes, aoffset) + palt_base; aoffset++; }
+						if (!(msk & 0x0008)) { dest[4]  = pgm_sprite_colour(adata, adatasize, colourbytes, aoffset) + palt_base; aoffset++; }
+						if (!(msk & 0x0010)) { dest[3]  = pgm_sprite_colour(adata, adatasize, colourbytes, aoffset) + palt_base; aoffset++; }
+						if (!(msk & 0x0020)) { dest[2]  = pgm_sprite_colour(adata, adatasize, colourbytes, aoffset) + palt_base; aoffset++; }
+						if (!(msk & 0x0040)) { dest[1]  = pgm_sprite_colour(adata, adatasize, colourbytes, aoffset) + palt_base; aoffset++; }
+						if (!(msk & 0x0080)) { dest[0]  = pgm_sprite_colour(adata, adatasize, colourbytes, aoffset) + palt_base; aoffset++; }
+					}
 				}
 			}
 		}
-	} else {	/* Y FLIPPING */
-		for (ycnt = high-1 ; ycnt >= 0 ; ycnt--) {
-			ydrawpos = ypos + ycnt;
 
-			if (!(flip & 0x01)) { /* Y FLIP */
-				for (xcnt = 0 ; xcnt < wide ; xcnt++) {
-					xdrawpos = xpos + (xcnt*16)+32;
-					draw = 0; if ( (xdrawpos > 0) && (xdrawpos < 448+32) && (ydrawpos >= 0) && (ydrawpos < 224) ) draw = 1;
-					/* Draw Code */
-					{
-						offset = xdrawpos + ((448+32+32) * ydrawpos);
-						dest = &sprite_bitmap[offset];
-						msk = (( bdata[(boffset+0) & bdatasize] << 8) |( bdata[(boffset+1) & bdatasize] << 0) );
-						if (!(msk & 0x0100)) { if (draw)  dest[0]  = pgm_sprite_colour(adata, adatasize, colourbytes, aoffset)+ palt*32;aoffset++; }
-						if (!(msk & 0x0200)) { if (draw)  dest[1]  = pgm_sprite_colour(adata, adatasize, colourbytes, aoffset)+ palt*32;aoffset++; }
-						if (!(msk & 0x0400)) { if (draw)  dest[2]  = pgm_sprite_colour(adata, adatasize, colourbytes, aoffset)+ palt*32;aoffset++; }
-						if (!(msk & 0x0800)) { if (draw)  dest[3]  = pgm_sprite_colour(adata, adatasize, colourbytes, aoffset)+ palt*32;aoffset++; }
-						if (!(msk & 0x1000)) { if (draw)  dest[4]  = pgm_sprite_colour(adata, adatasize, colourbytes, aoffset)+ palt*32;aoffset++; }
-						if (!(msk & 0x2000)) { if (draw)  dest[5]  = pgm_sprite_colour(adata, adatasize, colourbytes, aoffset)+ palt*32;aoffset++; }
-						if (!(msk & 0x4000)) { if (draw)  dest[6]  = pgm_sprite_colour(adata, adatasize, colourbytes, aoffset)+ palt*32;aoffset++; }
-						if (!(msk & 0x8000)) { if (draw)  dest[7]  = pgm_sprite_colour(adata, adatasize, colourbytes, aoffset)+ palt*32;aoffset++; }
-						if (!(msk & 0x0001)) { if (draw)  dest[8]  = pgm_sprite_colour(adata, adatasize, colourbytes, aoffset)+ palt*32;aoffset++; }
-						if (!(msk & 0x0002)) { if (draw)  dest[9]  = pgm_sprite_colour(adata, adatasize, colourbytes, aoffset)+ palt*32;aoffset++; }
-						if (!(msk & 0x0004)) { if (draw)  dest[10] = pgm_sprite_colour(adata, adatasize, colourbytes, aoffset)+ palt*32;aoffset++; }
-						if (!(msk & 0x0008)) { if (draw)  dest[11] = pgm_sprite_colour(adata, adatasize, colourbytes, aoffset)+ palt*32;aoffset++; }
-						if (!(msk & 0x0010)) { if (draw)  dest[12] = pgm_sprite_colour(adata, adatasize, colourbytes, aoffset)+ palt*32;aoffset++; }
-						if (!(msk & 0x0020)) { if (draw)  dest[13] = pgm_sprite_colour(adata, adatasize, colourbytes, aoffset)+ palt*32;aoffset++; }
-						if (!(msk & 0x0040)) { if (draw)  dest[14] = pgm_sprite_colour(adata, adatasize, colourbytes, aoffset)+ palt*32;aoffset++; }
-						if (!(msk & 0x0080)) { if (draw)  dest[15] = pgm_sprite_colour(adata, adatasize, colourbytes, aoffset)+ palt*32;aoffset++; }
-					}
-					boffset+=2;
-				}
-			} else { /* XY FLIP */
-				for (xcnt = wide-1 ; xcnt >= 0 ; xcnt--) {
-					xdrawpos = xpos + (xcnt*16)+32;
-					draw = 0; if ( (xdrawpos > 0) && (xdrawpos < 448+32) && (ydrawpos >= 0) && (ydrawpos < 224) ) draw = 1;
-					/* Draw Code */
-					{
-						offset = xdrawpos + ((448+32+32) * ydrawpos);
-						dest = &sprite_bitmap[offset];
-						msk = (( bdata[(boffset+0) & bdatasize] << 8) |( bdata[(boffset+1) & bdatasize] << 0) );
-						if (!(msk & 0x0100)) { if (draw)  dest[15]  = pgm_sprite_colour(adata, adatasize, colourbytes, aoffset)+ palt*32;aoffset++; }
-						if (!(msk & 0x0200)) { if (draw)  dest[14]  = pgm_sprite_colour(adata, adatasize, colourbytes, aoffset)+ palt*32;aoffset++; }
-						if (!(msk & 0x0400)) { if (draw)  dest[13]  = pgm_sprite_colour(adata, adatasize, colourbytes, aoffset)+ palt*32;aoffset++; }
-						if (!(msk & 0x0800)) { if (draw)  dest[12]  = pgm_sprite_colour(adata, adatasize, colourbytes, aoffset)+ palt*32;aoffset++; }
-						if (!(msk & 0x1000)) { if (draw)  dest[11]  = pgm_sprite_colour(adata, adatasize, colourbytes, aoffset)+ palt*32;aoffset++; }
-						if (!(msk & 0x2000)) { if (draw)  dest[10]  = pgm_sprite_colour(adata, adatasize, colourbytes, aoffset)+ palt*32;aoffset++; }
-						if (!(msk & 0x4000)) { if (draw)  dest[9]  = pgm_sprite_colour(adata, adatasize, colourbytes, aoffset)+ palt*32;aoffset++; }
-						if (!(msk & 0x8000)) { if (draw)  dest[8]  = pgm_sprite_colour(adata, adatasize, colourbytes, aoffset)+ palt*32;aoffset++; }
-						if (!(msk & 0x0001)) { if (draw)  dest[7]  = pgm_sprite_colour(adata, adatasize, colourbytes, aoffset)+ palt*32;aoffset++; }
-						if (!(msk & 0x0002)) { if (draw)  dest[6]  = pgm_sprite_colour(adata, adatasize, colourbytes, aoffset)+ palt*32;aoffset++; }
-						if (!(msk & 0x0004)) { if (draw)  dest[5] = pgm_sprite_colour(adata, adatasize, colourbytes, aoffset)+ palt*32;aoffset++; }
-						if (!(msk & 0x0008)) { if (draw)  dest[4] = pgm_sprite_colour(adata, adatasize, colourbytes, aoffset)+ palt*32;aoffset++; }
-						if (!(msk & 0x0010)) { if (draw)  dest[3] = pgm_sprite_colour(adata, adatasize, colourbytes, aoffset)+ palt*32;aoffset++; }
-						if (!(msk & 0x0020)) { if (draw)  dest[2] = pgm_sprite_colour(adata, adatasize, colourbytes, aoffset)+ palt*32;aoffset++; }
-						if (!(msk & 0x0040)) { if (draw)  dest[1] = pgm_sprite_colour(adata, adatasize, colourbytes, aoffset)+ palt*32;aoffset++; }
-						if (!(msk & 0x0080)) { if (draw)  dest[0] = pgm_sprite_colour(adata, adatasize, colourbytes, aoffset)+ palt*32;aoffset++; }
-					}
-					boffset+=2;
-				}
-			}
-		}
+		if (row_wrote)
+			pgm_mark_sprite_row_dirty(ydrawpos);
 	}
 }
 
@@ -174,11 +223,9 @@ static void pgm_drawsprites(int priority)
 
 	/* const UINT16 *finish = pgm_spritebufferram+0xa00; */
 	const UINT16 *finish = pgm_spritebufferram+(0xa00/2);
-	int y;
 
-	/* clear the sprite bitmap */
-	for (y = 0; y < 224*(448+32+32); y++)
-		sprite_bitmap[y] = 0x400;
+	/* clear only rows touched by the previous sprite pass */
+	pgm_clear_dirty_sprite_rows();
 
 	while( pgm_sprite_source<finish )
 	{
@@ -299,11 +346,28 @@ VIDEO_START( pgm )
 
 	sprite_bitmap		= auto_malloc((448+32+32) * 224 * sizeof(UINT16));
 	if (!sprite_bitmap) return 1;
-
-
-
+	{
+		int i;
+		for (i = 0; i < (448+32+32) * 224; i++)
+			sprite_bitmap[i] = 0x400;
+	}
+	memset(sprite_row_dirty, 0, sizeof(sprite_row_dirty));
+	sprite_dirty_min_y = 224;
+	sprite_dirty_max_y = -1;
 
 	return 0;
+}
+
+static void pgm_copy_dirty_sprite_rows(struct mame_bitmap *bitmap)
+{
+	int y;
+	if (sprite_dirty_min_y > sprite_dirty_max_y)
+		return;
+	for (y = sprite_dirty_min_y; y <= sprite_dirty_max_y; y++)
+	{
+		if (sprite_row_dirty[y])
+			draw_scanline16(bitmap, 0, y, 448, &sprite_bitmap[y * (448+32+32)+32], Machine->pens, 0x400);
+	}
 }
 
 VIDEO_UPDATE( pgm )
@@ -315,9 +379,8 @@ VIDEO_UPDATE( pgm )
 	pgm_sprite_source = pgm_spritebufferram;
 	pgm_drawsprites(1);
 
-	/* copy the sprite bitmap to the screen */
-	for (y = 0; y < 224; y++)
-		draw_scanline16(bitmap, 0, y, 448, &sprite_bitmap[y * (448+32+32)+32], Machine->pens, 0x400);
+	/* copy only touched sprite rows to the screen */
+	pgm_copy_dirty_sprite_rows(bitmap);
 
 	tilemap_set_scrolly(pgm_bg_tilemap,0, pgm_videoregs[0x2000/2]);
 
@@ -328,9 +391,8 @@ VIDEO_UPDATE( pgm )
 	tilemap_draw(bitmap,cliprect,pgm_bg_tilemap,0,0);
 
 	pgm_drawsprites(0);
-	/* copy the sprite bitmap to the screen */
-	for (y = 0; y < 224; y++)
-		draw_scanline16(bitmap, 0, y, 448, &sprite_bitmap[y * (448+32+32)+32], Machine->pens, 0x400);
+	/* copy only touched sprite rows to the screen */
+	pgm_copy_dirty_sprite_rows(bitmap);
 
 	tilemap_set_scrolly(pgm_tx_tilemap,0, pgm_videoregs[0x5000/2]);
 	tilemap_set_scrollx(pgm_tx_tilemap,0, pgm_videoregs[0x6000/2]); /* Check*/
