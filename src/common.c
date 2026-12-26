@@ -15,6 +15,7 @@
 #include "log.h"
 #if defined(__PS3__) && defined(__PSL1GHT__)
 #include <rsx/rsx.h>
+#include <ppu-lv2.h>
 #endif
 /*#define LOG_LOAD */
 
@@ -656,29 +657,60 @@ size_t memory_region_length(int num)
 #if defined(__PS3__) && defined(__PSL1GHT__)
 static UINT8 region_in_vram[MAX_MEMORY_REGIONS];
 
+static uint32_t ps3_avail_xdr_bytes(void)
+{
+	struct { uint32_t total; uint32_t avail; } mi = { 0, 0 };
+	lv2syscall1(352, (uint64_t)(uintptr_t)&mi);
+	return mi.avail;
+}
+
 static void *ps3_alloc_region_mem(int slot, int type, size_t length, UINT32 flags)
 {
 	void *ptr = NULL;
+	const int is_dispose = ((flags & ROMREGION_DISPOSEMASK) == ROMREGION_DISPOSE);
 	region_in_vram[slot] = 0;
 
 	/*
-	 * Keep <= 16 MiB regions in cacheable XDR RAM for fast decodegfx/decrypt,
-	 * and place >= 16 MiB temporary DISPOSE regions (e.g. 24 MiB PGM GFX3)
-	 * in RSX VRAM so large expanded buffers (36+ MiB) still fit in XDR.
+	 * Prefer cacheable XDR RAM whenever sufficient XDR headroom remains
+	 * (queried live via LV2 sys_memory_get_user_memory_size):
+	 * - Large DISPOSE regions (>= 16 MiB) stay in cached XDR for fast boot
+	 *   decodegfx/decrypt when >= 48 MiB remains for subsequent expanded buffers.
+	 * - Large runtime GFX regions (>= 16 MiB) stay in cached XDR when >= 16 MiB
+	 *   headroom remains; oversized (>80 MiB) sets fall back cleanly to RSX VRAM
+	 *   instead of exhausting XDR to zero.
 	 */
-	if (length >= (16u << 20) && (flags & ROMREGION_DISPOSEMASK) == ROMREGION_DISPOSE)
+	if (length >= (16u << 20))
 	{
-		ptr = rsxMemalign(128, length);
-		if (ptr != NULL)
+		uint32_t avail_xdr = ps3_avail_xdr_bytes();
+		if (is_dispose)
 		{
-			region_in_vram[slot] = 1;
-			return ptr;
+			if (avail_xdr < (uint64_t)length + (48ULL << 20))
+			{
+				ptr = rsxMemalign(128, length);
+				if (ptr != NULL)
+				{
+					region_in_vram[slot] = 1;
+					return ptr;
+				}
+			}
+		}
+		else if (type >= REGION_GFX1)
+		{
+			if (avail_xdr < (uint64_t)length + (16ULL << 20))
+			{
+				ptr = rsxMemalign(128, length);
+				if (ptr != NULL)
+				{
+					region_in_vram[slot] = 1;
+					return ptr;
+				}
+			}
 		}
 	}
 
 	ptr = malloc(length);
 	if (ptr == NULL && length >= (2u << 20) &&
-		(type >= REGION_GFX1 || (flags & ROMREGION_DISPOSEMASK) == ROMREGION_DISPOSE))
+		(type >= REGION_GFX1 || is_dispose))
 	{
 		ptr = rsxMemalign(128, length);
 		if (ptr != NULL)

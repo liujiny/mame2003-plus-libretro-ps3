@@ -518,7 +518,8 @@ void psikyosh_drawgfxzoom( struct mame_bitmap *dest_bmp,const struct GfxElement 
 							UINT8 *source = ps3_psikyosh_source(gfx, source_base + y_index, packed_tile) + x_index_base;
 							UINT32 *dest = (UINT32 *)dest_bmp->base + sy*dest_bmp->rowpixels + sx;
 							int span = ex - sx;
-							int src_modulo = yinc*gfx->line_modulo - xinc*span;
+							int src_row_step = yinc * (int)gfx->line_modulo;
+							int src_modulo = src_row_step - xinc*span;
 							int dst_modulo = dest_bmp->rowpixels - span;
 
 							if( z > 0 )
@@ -541,7 +542,7 @@ void psikyosh_drawgfxzoom( struct mame_bitmap *dest_bmp,const struct GfxElement 
 										}
 										dest += dest_bmp->rowpixels;
 										pri += z_bitmap->rowpixels;
-										source += yinc * gfx->line_modulo;
+										source += src_row_step;
 									}
 								}
 								else
@@ -577,7 +578,7 @@ void psikyosh_drawgfxzoom( struct mame_bitmap *dest_bmp,const struct GfxElement 
 											if( c != transparent_color ) dest[x] = pal[c];
 										}
 										dest += dest_bmp->rowpixels;
-										source += yinc * gfx->line_modulo;
+										source += src_row_step;
 									}
 								}
 								else

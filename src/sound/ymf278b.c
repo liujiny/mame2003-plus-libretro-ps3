@@ -226,84 +226,141 @@ static void ymf278b_envelope_next(YMF278BSlot *slot, float clock_ratio)
 	}
 }
 
+static INT32 ymf278b_mix_buf[4096 * 2];
+
 static void ymf278b_pcm_update(int num, INT16 **outputs, int length)
 {
-	int i, j;
-	YMF278BSlot *slot = NULL;
-	INT16 sample = 0;
-	const UINT8 *rombase;
-	INT32 mix[44100*2];
-	INT32 *mixp;
-	INT32 vl, vr;
+	const UINT8 *rombase = YMF278B[num].rom;
+	const INT32 *voltab = volume;
+	const INT32 vl = mix_level[YMF278B[num].pcm_l];
+	const INT32 vr = mix_level[YMF278B[num].pcm_r];
+	const double clock_ratio = YMF278B[num].clock_ratio;
+	int done = 0;
 
-	memset(mix, 0, sizeof(mix[0])*length*2);
-
-	rombase = YMF278B[num].rom;
-
-	for (i = 0; i < 24; i++)
+	while (done < length)
 	{
-		slot = &YMF278B[num].slots[i];
+		int chunk = length - done;
+		int i, j;
+		INT32 *mixp;
+		INT16 *out0, *out1;
 
-		if (slot->active)
+		if (chunk > 4096)
+			chunk = 4096;
+
+		memset(ymf278b_mix_buf, 0, sizeof(ymf278b_mix_buf[0]) * (size_t)chunk * 2u);
+
+		for (i = 0; i < 24; i++)
 		{
-			mixp = mix;
+			YMF278BSlot *slot = &YMF278B[num].slots[i];
 
-			for (j = 0; j < length; j++)
+			if (slot->active)
 			{
-				switch (slot->bits)
-				{
-					case 8: 	/* 8 bit*/
-						sample = rombase[slot->startaddr + (slot->stepptr>>16)]<<8;
-						break;
+				UINT32 stepptr = slot->stepptr;
+				UINT32 step = slot->step;
+				const UINT32 endaddr = slot->endaddr;
+				const UINT32 loopaddr = slot->loopaddr;
+				const UINT8 *srom = rombase + slot->startaddr;
+				const INT32 base_l = slot->TL + pan_left[slot->pan];
+				const INT32 base_r = slot->TL + pan_right[slot->pan];
+				UINT32 env_vol = slot->env_vol;
+				UINT32 env_vol_step = slot->env_vol_step;
+				UINT32 env_vol_lim = slot->env_vol_lim;
+				const INT8 bits = slot->bits;
 
-					case 12:  	/* 12 bit*/
-						if (slot->stepptr & 1)
-							sample = rombase[slot->startaddr + (slot->stepptr>>17)*3 + 2]<<8 | ((rombase[slot->startaddr + (slot->stepptr>>17)*3 + 1] << 4) & 0xf0);
-						else
-							sample = rombase[slot->startaddr + (slot->stepptr>>17)*3]<<8 | (rombase[slot->startaddr + (slot->stepptr>>17)*3 + 1] & 0xf0);
-						break;
+				mixp = ymf278b_mix_buf;
 
-					case 16:  	/* 16 bit*/
-						sample = rombase[slot->startaddr + ((slot->stepptr>>16)*2)]<<8;
-						sample |= rombase[slot->startaddr + ((slot->stepptr>>16)*2) + 1];
-						break;
+#define YMF278B_MAME_TAIL() \
+				{ \
+					UINT32 ev = env_vol >> 23; \
+					mixp[0] += (sample * voltab[base_l + ev]) >> 17; \
+					mixp[1] += (sample * voltab[base_r + ev]) >> 17; \
+					mixp += 2; \
+					stepptr += step; \
+					if (stepptr >= endaddr) { \
+						stepptr = stepptr - endaddr + loopaddr; \
+						if (stepptr >= endaddr) { \
+							env_vol = 256U << 23; \
+							env_vol_step = 0; \
+							env_vol_lim = 0; \
+							slot->active = 0; \
+							stepptr = 0; \
+							step = 0; \
+							slot->env_vol = env_vol; \
+							slot->env_vol_step = 0; \
+							slot->env_vol_lim = 0; \
+							slot->stepptr = 0; \
+							slot->step = 0; \
+							break; \
+						} \
+					} \
+					env_vol += env_vol_step; \
+					if (((INT32)(env_vol - env_vol_lim)) >= 0) { \
+						slot->env_vol = env_vol; \
+						ymf278b_envelope_next(slot, clock_ratio); \
+						env_vol = slot->env_vol; \
+						env_vol_step = slot->env_vol_step; \
+						env_vol_lim = slot->env_vol_lim; \
+						if (!slot->active) break; \
+					} \
 				}
 
-				*mixp++ += (sample * volume[slot->TL+pan_left [slot->pan]+(slot->env_vol>>23)])>>17;
-				*mixp++ += (sample * volume[slot->TL+pan_right[slot->pan]+(slot->env_vol>>23)])>>17;
-
-				/* update frequency*/
-				slot->stepptr += slot->step;
-				if(slot->stepptr >= slot->endaddr)
+				if (bits == 8)
 				{
-					slot->stepptr = slot->stepptr - slot->endaddr + slot->loopaddr;
-					/* If the step is bigger than the loop, finish the sample forcibly */
-					if(slot->stepptr >= slot->endaddr)
+					for (j = 0; j < chunk; j++)
 					{
-						slot->env_vol = 256U<<23;
-						slot->env_vol_step = 0;
-						slot->env_vol_lim = 0;
-						slot->active = 0;
-						slot->stepptr = 0;
-						slot->step = 0;
+						INT16 sample = (INT16)(srom[stepptr >> 16] << 8);
+						YMF278B_MAME_TAIL();
+					}
+				}
+				else if (bits == 16)
+				{
+					for (j = 0; j < chunk; j++)
+					{
+						UINT32 off = (stepptr >> 16) << 1;
+						INT16 sample = (INT16)((srom[off] << 8) | srom[off + 1]);
+						YMF278B_MAME_TAIL();
+					}
+				}
+				else if (bits == 12)
+				{
+					for (j = 0; j < chunk; j++)
+					{
+						UINT32 off = (stepptr >> 17) * 3u;
+						INT16 sample;
+						if (stepptr & 1)
+							sample = (INT16)((srom[off + 2] << 8) | ((srom[off + 1] << 4) & 0xf0));
+						else
+							sample = (INT16)((srom[off] << 8) | (srom[off + 1] & 0xf0));
+						YMF278B_MAME_TAIL();
+					}
+				}
+				else
+				{
+					for (j = 0; j < chunk; j++)
+					{
+						INT16 sample = 0;
+						YMF278B_MAME_TAIL();
 					}
 				}
 
-				/* update envelope*/
-				slot->env_vol += slot->env_vol_step;
-				if(((INT32)(slot->env_vol - slot->env_vol_lim)) >= 0)
-			 		ymf278b_envelope_next(slot, YMF278B[num].clock_ratio);
+#undef YMF278B_MAME_TAIL
+
+				slot->stepptr = stepptr;
+				slot->step = step;
+				slot->env_vol = env_vol;
 			}
 		}
-	}
 
-	mixp = mix;
-	vl = mix_level[YMF278B[num].pcm_l];
-	vr = mix_level[YMF278B[num].pcm_r];
-	for (i = 0; i < length; i++)
-	{
-		outputs[0][i] = (*mixp++ * vl) >> 16;
-		outputs[1][i] = (*mixp++ * vr) >> 16;
+		mixp = ymf278b_mix_buf;
+		out0 = outputs[0] + done;
+		out1 = outputs[1] + done;
+		for (i = 0; i < chunk; i++, mixp += 2)
+		{
+			out0[i] = (INT16)((mixp[0] * vl) >> 16);
+			out1[i] = (INT16)((mixp[1] * vr) >> 16);
+		}
+
+		done += chunk;
 	}
 }
 

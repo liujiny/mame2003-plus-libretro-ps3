@@ -126,6 +126,10 @@ static void update(int param, INT16 **buffer, int length)
 {
 	int osc, i;
 	int rec_irq = 0;
+	const UINT8 *rom = ics2115.rom;
+	const INT16 *ulaw = ics2115.ulaw;
+	INT16 *out0 = buffer[0];
+	INT16 *out1 = buffer[1];
 
 	memset(buffer[0], 0, length*2);
 	memset(buffer[1], 0, length*2);
@@ -136,7 +140,8 @@ static void update(int param, INT16 **buffer, int length)
 			UINT32 end = (ics2115.voice[osc].endh << 16) | (ics2115.voice[osc].endl << 8);
 			UINT32 loop = (ics2115.voice[osc].strth << 16) | (ics2115.voice[osc].strtl << 8);
 			UINT32 badr = (ics2115.voice[osc].saddr << 20) & 0xffffff;
-			UINT32 delta = (ics2115.voice[osc].fc << 2)*(33075.0/44100.0);
+			/* (fc << 2) * (33075.0 / 44100.0) == fc * 3 exactly in integer math */
+			UINT32 delta = (UINT32)ics2115.voice[osc].fc * 3u;
 			UINT8 conf = ics2115.voice[osc].conf;
 			INT32 vol = ics2115.voice[osc].volacc;
 			UINT32 volacc = (ics2115.voice[osc].volacc) >> 4 & 0xffff;
@@ -153,41 +158,39 @@ static void update(int param, INT16 **buffer, int length)
 			
 			if ((ramp[osc] + 0x50) > vol) vol = 0x0;
 			else vol -= ramp[osc];
-			
-			/*printf("ramp:%x vol:%x\n",volacc,vol); */
 
-			log_cb(RETRO_LOG_DEBUG, LOGPRE "ICS2115: KEYRUN %02d adr=%08x end=%08x delta=%08x\n",
-					 osc, adr, end, delta);
-
-			for(i=0; i<length; i++) {
-				INT32 v = ics2115.rom[badr|(adr >> 12)];
-				if(conf & 1)
-					v = ics2115.ulaw[v];
-				else
-					v = ((INT8)v) << 6;
-
-if(1)
-{
-				v = (v * vol) >> (18);
-				buffer[0][i] += v;
-				buffer[1][i] += v;
-
-
-				adr += delta;
-				if(adr >= end) 
-				{
-					log_cb(RETRO_LOG_DEBUG, LOGPRE "ICS2115: KEYDONE %2d\n", osc);
-					adr -= (end-loop);
-					if((!(conf & 0x8)) || ics2115.voice[osc].tout == 0) {
-						ics2115.voice[osc].state &= ~V_ON;
-						ics2115.voice[osc].state |= V_DONE;
-						
+			if (conf & 1) {
+				for (i = 0; i < length; i++) {
+					INT32 v = (ulaw[rom[badr | (adr >> 12)]] * vol) >> 18;
+					out0[i] += v;
+					out1[i] += v;
+					adr += delta;
+					if (adr >= end) {
+						adr -= (end - loop);
+						if ((!(conf & 0x8)) || ics2115.voice[osc].tout == 0) {
+							ics2115.voice[osc].state &= ~V_ON;
+							ics2115.voice[osc].state |= V_DONE;
+						}
+						rec_irq = 1;
+						break;
 					}
-					
-					rec_irq = 1;
-					break;
 				}
-			}
+			} else {
+				for (i = 0; i < length; i++) {
+					INT32 v = (((INT8)rom[badr | (adr >> 12)] << 6) * vol) >> 18;
+					out0[i] += v;
+					out1[i] += v;
+					adr += delta;
+					if (adr >= end) {
+						adr -= (end - loop);
+						if ((!(conf & 0x8)) || ics2115.voice[osc].tout == 0) {
+							ics2115.voice[osc].state &= ~V_ON;
+							ics2115.voice[osc].state |= V_DONE;
+						}
+						rec_irq = 1;
+						break;
+					}
+				}
 			}
 			ics2115.voice[osc].addrh = adr >> 16;
 			ics2115.voice[osc].addrl = adr;

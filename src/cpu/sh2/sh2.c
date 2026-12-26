@@ -784,7 +784,15 @@ static INLINE void DIV0U(void)
  *	0011 nnnn mmmm 0100  1		 calculation result
  *	DIV1 Rm,Rn
  */
-static INLINE void DIV1(UINT32 m, UINT32 n)
+#if defined(__GNUC__)
+#define SH2_NOINLINE __attribute__((noinline))
+#define SH2_FORCE_INLINE __attribute__((always_inline)) INLINE
+#else
+#define SH2_NOINLINE
+#define SH2_FORCE_INLINE INLINE
+#endif
+
+static SH2_NOINLINE void DIV1(UINT32 m, UINT32 n)
 {
 	UINT32 tmp0;
 	UINT32 old_q;
@@ -1020,7 +1028,7 @@ static INLINE void JSR(UINT32 m)
 
 
 /*	LDC 	Rm,SR */
-static INLINE void LDCSR(UINT32 m)
+static SH2_NOINLINE void LDCSR(UINT32 m)
 {
 	sh2.sr = sh2.r[m] & FLAGS;
 	sh2.test_irq = 1;
@@ -1039,7 +1047,7 @@ static INLINE void LDCVBR(UINT32 m)
 }
 
 /*	LDC.L	@Rm+,SR */
-static INLINE void LDCMSR(UINT32 m)
+static SH2_NOINLINE void LDCMSR(UINT32 m)
 {
 	sh2.ea = sh2.r[m];
 	sh2.sr = RL( sh2.ea ) & FLAGS;
@@ -1109,7 +1117,7 @@ static INLINE void LDSMPR(UINT32 m)
 }
 
 /*	MAC.L	@Rm+,@Rn+ */
-static INLINE void MAC_L(UINT32 m, UINT32 n)
+static SH2_NOINLINE void MAC_L(UINT32 m, UINT32 n)
 {
 	UINT32 RnL, RnH, RmL, RmH, Res0, Res1, Res2;
 	UINT32 temp0, temp1, temp2, temp3;
@@ -1186,7 +1194,7 @@ static INLINE void MAC_L(UINT32 m, UINT32 n)
 }
 
 /*	MAC.W	@Rm+,@Rn+ */
-static INLINE void MAC_W(UINT32 m, UINT32 n)
+static SH2_NOINLINE void MAC_W(UINT32 m, UINT32 n)
 {
 	INT32 tempm, tempn, dest, src, ans;
 	UINT32 templ;
@@ -1621,7 +1629,7 @@ static INLINE void ROTR(UINT32 n)
 }
 
 /*	RTE */
-static INLINE void RTE(void)
+static SH2_NOINLINE void RTE(void)
 {
 	sh2.ea = sh2.r[15];
 	sh2.delay = sh2.pc;
@@ -1713,7 +1721,7 @@ static INLINE void SHLR16(UINT32 n)
 }
 
 /*	SLEEP */
-static INLINE void SLEEP(void)
+static SH2_NOINLINE void SLEEP(void)
 {
 	sh2.pc -= 2;
 	sh2_icount -= 2;
@@ -1739,7 +1747,7 @@ static INLINE void STCVBR(UINT32 n)
 }
 
 /*	STC.L	SR,@-Rn */
-static INLINE void STCMSR(UINT32 n)
+static SH2_NOINLINE void STCMSR(UINT32 n)
 {
 	sh2.r[n] -= 4;
 	sh2.ea = sh2.r[n];
@@ -1898,7 +1906,7 @@ static INLINE void TAS(UINT32 n)
 }
 
 /*	TRAPA	#imm */
-static INLINE void TRAPA(UINT32 i)
+static SH2_NOINLINE void TRAPA(UINT32 i)
 {
 	UINT32 imm = i & 0xff;
 
@@ -1988,86 +1996,44 @@ static INLINE void XTRCT(UINT32 m, UINT32 n)
  *	OPCODE DISPATCHERS
  *****************************************************************************/
 
-static INLINE void op0000(UINT16 opcode)
+static SH2_FORCE_INLINE void op0000(UINT16 opcode)
 {
 	switch (opcode & 0x3F)
 	{
-	case 0x00: NOP();						break;
-	case 0x01: NOP();						break;
 	case 0x02: STCSR(Rn);					break;
 	case 0x03: BSRF(Rn);					break;
-	case 0x04: MOVBS0(Rm, Rn);				break;
-	case 0x05: MOVWS0(Rm, Rn);				break;
-	case 0x06: MOVLS0(Rm, Rn);				break;
-	case 0x07: MULL(Rm, Rn);				break;
+	case 0x04: case 0x14: case 0x24: case 0x34: MOVBS0(Rm, Rn); break;
+	case 0x05: case 0x15: case 0x25: case 0x35: MOVWS0(Rm, Rn); break;
+	case 0x06: case 0x16: case 0x26: case 0x36: MOVLS0(Rm, Rn); break;
+	case 0x07: case 0x17: case 0x27: case 0x37: MULL(Rm, Rn);   break;
 	case 0x08: CLRT();						break;
-	case 0x09: NOP();						break;
 	case 0x0a: STSMACH(Rn); 				break;
 	case 0x0b: RTS();						break;
-	case 0x0c: MOVBL0(Rm, Rn);				break;
-	case 0x0d: MOVWL0(Rm, Rn);				break;
-	case 0x0e: MOVLL0(Rm, Rn);				break;
-	case 0x0f: MAC_L(Rm, Rn);				break;
-
-	case 0x10: NOP();						break;
-	case 0x11: NOP();						break;
+	case 0x0c: case 0x1c: case 0x2c: case 0x3c: MOVBL0(Rm, Rn); break;
+	case 0x0d: case 0x1d: case 0x2d: case 0x3d: MOVWL0(Rm, Rn); break;
+	case 0x0e: case 0x1e: case 0x2e: case 0x3e: MOVLL0(Rm, Rn); break;
+	case 0x0f: case 0x1f: case 0x2f: case 0x3f: MAC_L(Rm, Rn);  break;
 	case 0x12: STCGBR(Rn);					break;
-	case 0x13: NOP();						break;
-	case 0x14: MOVBS0(Rm, Rn);				break;
-	case 0x15: MOVWS0(Rm, Rn);				break;
-	case 0x16: MOVLS0(Rm, Rn);				break;
-	case 0x17: MULL(Rm, Rn);				break;
 	case 0x18: SETT();						break;
 	case 0x19: DIV0U(); 					break;
 	case 0x1a: STSMACL(Rn); 				break;
 	case 0x1b: SLEEP(); 					break;
-	case 0x1c: MOVBL0(Rm, Rn);				break;
-	case 0x1d: MOVWL0(Rm, Rn);				break;
-	case 0x1e: MOVLL0(Rm, Rn);				break;
-	case 0x1f: MAC_L(Rm, Rn);				break;
-
-	case 0x20: NOP();						break;
-	case 0x21: NOP();						break;
 	case 0x22: STCVBR(Rn);					break;
 	case 0x23: BRAF(Rn);					break;
-	case 0x24: MOVBS0(Rm, Rn);				break;
-	case 0x25: MOVWS0(Rm, Rn);				break;
-	case 0x26: MOVLS0(Rm, Rn);				break;
-	case 0x27: MULL(Rm, Rn);				break;
 	case 0x28: CLRMAC();					break;
 	case 0x29: MOVT(Rn);					break;
 	case 0x2a: STSPR(Rn);					break;
 	case 0x2b: RTE();						break;
-	case 0x2c: MOVBL0(Rm, Rn);				break;
-	case 0x2d: MOVWL0(Rm, Rn);				break;
-	case 0x2e: MOVLL0(Rm, Rn);				break;
-	case 0x2f: MAC_L(Rm, Rn);				break;
-
-	case 0x30: NOP();						break;
-	case 0x31: NOP();						break;
-	case 0x32: NOP();						break;
-	case 0x33: NOP();						break;
-	case 0x34: MOVBS0(Rm, Rn);				break;
-	case 0x35: MOVWS0(Rm, Rn);				break;
-	case 0x36: MOVLS0(Rm, Rn);				break;
-	case 0x37: MULL(Rm, Rn);				break;
-	case 0x38: NOP();						break;
-	case 0x39: NOP();						break;
-	case 0x3c: MOVBL0(Rm, Rn);				break;
-	case 0x3d: MOVWL0(Rm, Rn);				break;
-	case 0x3e: MOVLL0(Rm, Rn);				break;
-	case 0x3f: MAC_L(Rm, Rn);				break;
-	case 0x3a: NOP();						break;
-	case 0x3b: NOP();						break;
+	default:   NOP();						break;
 	}
 }
 
-static INLINE void op0001(UINT16 opcode)
+static SH2_FORCE_INLINE void op0001(UINT16 opcode)
 {
 	MOVLS4(Rm, opcode & 0x0f, Rn);
 }
 
-static INLINE void op0010(UINT16 opcode)
+static SH2_FORCE_INLINE void op0010(UINT16 opcode)
 {
 	switch (opcode & 15)
 	{
@@ -2090,7 +2056,7 @@ static INLINE void op0010(UINT16 opcode)
 	}
 }
 
-static INLINE void op0011(UINT16 opcode)
+static SH2_FORCE_INLINE void op0011(UINT16 opcode)
 {
 	switch (opcode & 15)
 	{
@@ -2113,7 +2079,7 @@ static INLINE void op0011(UINT16 opcode)
 	}
 }
 
-static INLINE void op0100(UINT16 opcode)
+static SH2_FORCE_INLINE void op0100(UINT16 opcode)
 {
 	switch (opcode & 0x3F)
 	{
@@ -2129,16 +2095,13 @@ static INLINE void op0100(UINT16 opcode)
 	case 0x09: SHLR2(Rn);					break;
 	case 0x0a: LDSMACH(Rn); 				break;
 	case 0x0b: JSR(Rn); 					break;
-	case 0x0c: NOP();						break;
-	case 0x0d: NOP();						break;
 	case 0x0e: LDCSR(Rn);					break;
-	case 0x0f: MAC_W(Rm, Rn);				break;
+	case 0x0f: case 0x1f: case 0x2f: case 0x3f: MAC_W(Rm, Rn); break;
 
 	case 0x10: DT(Rn);						break;
 	case 0x11: CMPPZ(Rn);					break;
 	case 0x12: STSMMACL(Rn);				break;
 	case 0x13: STCMGBR(Rn); 				break;
-	case 0x14: NOP();						break;
 	case 0x15: CMPPL(Rn);					break;
 	case 0x16: LDSMMACL(Rn);				break;
 	case 0x17: LDCMGBR(Rn); 				break;
@@ -2146,10 +2109,7 @@ static INLINE void op0100(UINT16 opcode)
 	case 0x19: SHLR8(Rn);					break;
 	case 0x1a: LDSMACL(Rn); 				break;
 	case 0x1b: TAS(Rn); 					break;
-	case 0x1c: NOP();						break;
-	case 0x1d: NOP();						break;
 	case 0x1e: LDCGBR(Rn);					break;
-	case 0x1f: MAC_W(Rm, Rn);				break;
 
 	case 0x20: SHAL(Rn);					break;
 	case 0x21: SHAR(Rn);					break;
@@ -2163,36 +2123,18 @@ static INLINE void op0100(UINT16 opcode)
 	case 0x29: SHLR16(Rn);					break;
 	case 0x2a: LDSPR(Rn);					break;
 	case 0x2b: JMP(Rn); 					break;
-	case 0x2c: NOP();						break;
-	case 0x2d: NOP();						break;
 	case 0x2e: LDCVBR(Rn);					break;
-	case 0x2f: MAC_W(Rm, Rn);				break;
 
-	case 0x30: NOP();						break;
-	case 0x31: NOP();						break;
-	case 0x32: NOP();						break;
-	case 0x33: NOP();						break;
-	case 0x34: NOP();						break;
-	case 0x35: NOP();						break;
-	case 0x36: NOP();						break;
-	case 0x37: NOP();						break;
-	case 0x38: NOP();						break;
-	case 0x39: NOP();						break;
-	case 0x3a: NOP();						break;
-	case 0x3b: NOP();						break;
-	case 0x3c: NOP();						break;
-	case 0x3d: NOP();						break;
-	case 0x3e: NOP();						break;
-	case 0x3f: MAC_W(Rm, Rn);				break;
+	default:   NOP();						break;
 	}
 }
 
-static INLINE void op0101(UINT16 opcode)
+static SH2_FORCE_INLINE void op0101(UINT16 opcode)
 {
 	MOVLL4(Rm, opcode & 0x0f, Rn);
 }
 
-static INLINE void op0110(UINT16 opcode)
+static SH2_FORCE_INLINE void op0110(UINT16 opcode)
 {
 	switch (opcode & 15)
 	{
@@ -2215,51 +2157,45 @@ static INLINE void op0110(UINT16 opcode)
 	}
 }
 
-static INLINE void op0111(UINT16 opcode)
+static SH2_FORCE_INLINE void op0111(UINT16 opcode)
 {
 	ADDI(opcode & 0xff, Rn);
 }
 
-static INLINE void op1000(UINT16 opcode)
+static SH2_FORCE_INLINE void op1000(UINT16 opcode)
 {
 	switch ((opcode >> 8) & 15)
 	{
 	case  0: MOVBS4(opcode & 0x0f, Rm); 	break;
 	case  1: MOVWS4(opcode & 0x0f, Rm); 	break;
-	case  2: NOP(); 						break;
-	case  3: NOP(); 						break;
 	case  4: MOVBL4(Rm, opcode & 0x0f); 	break;
 	case  5: MOVWL4(Rm, opcode & 0x0f); 	break;
-	case  6: NOP(); 						break;
-	case  7: NOP(); 						break;
 	case  8: CMPIM(opcode & 0xff);			break;
 	case  9: BT(opcode & 0xff); 			break;
-	case 10: NOP(); 						break;
 	case 11: BF(opcode & 0xff); 			break;
-	case 12: NOP(); 						break;
 	case 13: BTS(opcode & 0xff);			break;
-	case 14: NOP(); 						break;
 	case 15: BFS(opcode & 0xff);			break;
+	default: NOP(); 						break;
 	}
 }
 
 
-static INLINE void op1001(UINT16 opcode)
+static SH2_FORCE_INLINE void op1001(UINT16 opcode)
 {
 	MOVWI(opcode & 0xff, Rn);
 }
 
-static INLINE void op1010(UINT16 opcode)
+static SH2_FORCE_INLINE void op1010(UINT16 opcode)
 {
 	BRA(opcode & 0xfff);
 }
 
-static INLINE void op1011(UINT16 opcode)
+static SH2_FORCE_INLINE void op1011(UINT16 opcode)
 {
 	BSR(opcode & 0xfff);
 }
 
-static INLINE void op1100(UINT16 opcode)
+static SH2_FORCE_INLINE void op1100(UINT16 opcode)
 {
 	switch ((opcode >> 8) & 15)
 	{
@@ -2282,17 +2218,17 @@ static INLINE void op1100(UINT16 opcode)
 	}
 }
 
-static INLINE void op1101(UINT16 opcode)
+static SH2_FORCE_INLINE void op1101(UINT16 opcode)
 {
 	MOVLI(opcode & 0xff, Rn);
 }
 
-static INLINE void op1110(UINT16 opcode)
+static SH2_FORCE_INLINE void op1110(UINT16 opcode)
 {
 	MOVI(opcode & 0xff, Rn);
 }
 
-static INLINE void op1111(UINT16 opcode)
+static SH2_FORCE_INLINE void op1111(UINT16 opcode)
 {
 	NOP();
 }
@@ -2362,7 +2298,7 @@ int sh2_execute(int cycles)
 	{
 		UINT32 opcode;
 
-		if (sh2.delay)
+		if (__builtin_expect(sh2.delay != 0, 0))
 		{
 			opcode = SH2_FETCH_OP(sh2.delay);
 			if (sh2.pc < 0x40000000)
@@ -2378,6 +2314,34 @@ int sh2_execute(int cycles)
 		sh2.pc += 2;
 		sh2.ppc = sh2.pc;
 
+#if defined(__GNUC__)
+		{
+			static const void * const sh2_op_tbl[16] = {
+				&&sh2_op_0,  &&sh2_op_1,  &&sh2_op_2,  &&sh2_op_3,
+				&&sh2_op_4,  &&sh2_op_5,  &&sh2_op_6,  &&sh2_op_7,
+				&&sh2_op_8,  &&sh2_op_9,  &&sh2_op_10, &&sh2_op_11,
+				&&sh2_op_12, &&sh2_op_13, &&sh2_op_14, &&sh2_op_15
+			};
+			goto *sh2_op_tbl[(opcode >> 12) & 15];
+			sh2_op_0:  op0000(opcode); goto sh2_op_done;
+			sh2_op_1:  op0001(opcode); goto sh2_op_done;
+			sh2_op_2:  op0010(opcode); goto sh2_op_done;
+			sh2_op_3:  op0011(opcode); goto sh2_op_done;
+			sh2_op_4:  op0100(opcode); goto sh2_op_done;
+			sh2_op_5:  op0101(opcode); goto sh2_op_done;
+			sh2_op_6:  op0110(opcode); goto sh2_op_done;
+			sh2_op_7:  op0111(opcode); goto sh2_op_done;
+			sh2_op_8:  op1000(opcode); goto sh2_op_done;
+			sh2_op_9:  op1001(opcode); goto sh2_op_done;
+			sh2_op_10: op1010(opcode); goto sh2_op_done;
+			sh2_op_11: op1011(opcode); goto sh2_op_done;
+			sh2_op_12: op1100(opcode); goto sh2_op_done;
+			sh2_op_13: op1101(opcode); goto sh2_op_done;
+			sh2_op_14: op1110(opcode); goto sh2_op_done;
+			sh2_op_15: op1111(opcode); goto sh2_op_done;
+			sh2_op_done:;
+		}
+#else
 		switch ((opcode >> 12) & 15)
 		{
 		case  0: op0000(opcode); break;
@@ -2397,8 +2361,9 @@ int sh2_execute(int cycles)
 		case 14: op1110(opcode); break;
 		default: op1111(opcode); break;
 		}
+#endif
 
-		if(sh2.test_irq && !sh2.delay)
+		if (__builtin_expect(sh2.test_irq != 0, 0) && !sh2.delay)
 		{
 			CHECK_PENDING_IRQ("mame_sh2_execute");
 			sh2.test_irq = 0;
