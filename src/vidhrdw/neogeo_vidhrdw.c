@@ -66,7 +66,16 @@ static int high_tile;
 static int vhigh_tile;
 static int vvhigh_tile;
 static int no_of_tiles;
+static unsigned int no_of_tiles_mask;
 static INT32 fix_bank;
+static UINT16 neogeo_uploaded_palette[0x2000 >> 1];
+static int neogeo_palette_uploaded_valid;
+static UINT8 zoomx_lo_cnt[16];
+static UINT8 zoomx_hi_cnt[16];
+static UINT8 zoomx_norm_lo_sh[16][8];
+static UINT8 zoomx_norm_hi_sh[16][8];
+static UINT8 zoomx_flip_lo_sh[16][8];
+static UINT8 zoomx_flip_hi_sh[16][8];
 
 
 static UINT8 *memory_region_gfx4;
@@ -310,6 +319,8 @@ static void set_palettebank_on_postload(void)
 		UINT16 newword = neogeo_paletteram16[i];
 		int r,g,b;
 
+		neogeo_uploaded_palette[i] = newword;
+
 		r = ((newword >> 7) & 0x1e) | ((newword >> 14) & 0x01);
 		g = ((newword >> 3) & 0x1e) | ((newword >> 13) & 0x01);
 		b = ((newword << 1) & 0x1e) | ((newword >> 12) & 0x01);
@@ -320,6 +331,7 @@ static void set_palettebank_on_postload(void)
 
 		palette_set_color(i, r, g, b);
 	}
+	neogeo_palette_uploaded_valid = 1;
 }
 
 static void register_savestate(void)
@@ -339,10 +351,35 @@ static void register_savestate(void)
 
 VIDEO_START( neogeo_mvs )
 {
+	int zx, k;
 	no_of_tiles=Machine->gfx[2]->total_elements;
+	no_of_tiles_mask = (no_of_tiles > 0 && (no_of_tiles & (no_of_tiles - 1)) == 0)
+		? (unsigned int)(no_of_tiles - 1) : 0u;
 	if (no_of_tiles>0x10000) high_tile=1; else high_tile=0;
 	if (no_of_tiles>0x20000) vhigh_tile=1; else vhigh_tile=0;
 	if (no_of_tiles>0x40000) vvhigh_tile=1; else vvhigh_tile=0;
+
+	for (zx = 0; zx < 16; zx++)
+	{
+		UINT8 lc = 0, hc = 0;
+		for (k = 0; k < 8; k++)
+		{
+			if (zoomx_draw_tables[zx][k])
+			{
+				zoomx_norm_lo_sh[zx][lc] = (UINT8)(k * 4);
+				zoomx_flip_lo_sh[zx][lc] = (UINT8)((7 - k) * 4);
+				lc++;
+			}
+			if (zoomx_draw_tables[zx][k + 8])
+			{
+				zoomx_norm_hi_sh[zx][hc] = (UINT8)(k * 4);
+				zoomx_flip_hi_sh[zx][hc] = (UINT8)((7 - k) * 4);
+				hc++;
+			}
+		}
+		zoomx_lo_cnt[zx] = lc;
+		zoomx_hi_cnt[zx] = hc;
+	}
 
 	neogeo_palettebank[0] = NULL;
 	neogeo_palettebank[1] = NULL;
@@ -358,6 +395,7 @@ VIDEO_START( neogeo_mvs )
 
 	neogeo_paletteram16 = neogeo_palettebank[0];
 	neogeo_palette_index = 0;
+	neogeo_palette_uploaded_valid = 0;
 	neogeo_vidram16_modulo = 1;
 	neogeo_vidram16_offset = 0;
 	fix_bank = 0;
@@ -376,11 +414,17 @@ VIDEO_START( neogeo_mvs )
 static void swap_palettes(void)
 {
 	int i;
+	const UINT16 *src = neogeo_paletteram16;
+	int valid = neogeo_palette_uploaded_valid;
 
 	for (i = 0; i < 0x2000 >> 1; i++)
 	{
-		UINT16 newword = neogeo_paletteram16[i];
+		UINT16 newword = src[i];
 		int r,g,b;
+
+		if (valid && newword == neogeo_uploaded_palette[i])
+			continue;
+		neogeo_uploaded_palette[i] = newword;
 
 		r = ((newword >> 7) & 0x1e) | ((newword >> 14) & 0x01);
 		g = ((newword >> 3) & 0x1e) | ((newword >> 13) & 0x01);
@@ -392,6 +436,7 @@ static void swap_palettes(void)
 
 		palette_set_color(i, r, g, b);
 	}
+	neogeo_palette_uploaded_valid = 1;
 }
 
 static void neogeo_setpalbank(int n)
@@ -435,6 +480,7 @@ WRITE16_HANDLER( neogeo_paletteram16_w )
 		return;
 
 	neogeo_paletteram16[offset] = newword;
+	neogeo_uploaded_palette[offset] = newword;
 
 	r = ((newword >> 7) & 0x1e) | ((newword >> 14) & 0x01);
 	g = ((newword >> 3) & 0x1e) | ((newword >> 13) & 0x01) ;
@@ -492,228 +538,245 @@ WRITE16_HANDLER( neo_game_fix_16_w )
 /******************************************************************************/
 
 
-static void NeoMVSDrawGfxLine(UINT16 **line,const struct GfxElement *gfx,
-		unsigned int code,unsigned int color,int flipx,int sx,int sy,
-		int zx,int yoffs,const struct rectangle *clip)
+static INLINE UINT32 neogeo_read_le32(const UINT8 *p)
 {
-	UINT16 *bm = line[sy]+sx;
-	int col;
-	int mydword;
+#ifdef MSB_FIRST
+#if defined(__GNUC__) && (defined(__powerpc__) || defined(__PPC__) || defined(__powerpc64__) || defined(__PPU__))
+	UINT32 v;
+	__asm__ ("lwbrx %0, 0, %1" : "=r"(v) : "r"(p), "m"(*(const UINT32 *)p));
+	return v;
+#else
+	return ((UINT32)p[0]) | ((UINT32)p[1] << 8) | ((UINT32)p[2] << 16) | ((UINT32)p[3] << 24);
+#endif
+#else
+	return *(const UINT32 *)p;
+#endif
+}
 
-	UINT8 *fspr = memory_region_gfx3;
-	const pen_t *paldata = &gfx->colortable[gfx->color_granularity * color];
-
-	if (sx <= -16) return;
-
-	/* Safety feature */
-	code %= no_of_tiles;
-
-	/* Check for total transparency, no need to draw */
-	if ((gfx->pen_usage[code] & ~1) == 0)
-		return;
-
-	fspr += code*128 + 8*yoffs;
-
-	if (flipx)	/* X flip */
+static INLINE void neogeo_draw_row_fast(UINT16 *bm, const UINT8 *fspr,
+		const pen_t *paldata, int flipx, int zx)
+{
+	if (zx == 0x0f)
 	{
-		if (zx == 0x0f)
+		if (flipx)
 		{
-			mydword = (fspr[4]<<0)|(fspr[5]<<8)|(fspr[6]<<16)|(fspr[7]<<24);
-			col = (mydword>>28)&0xf; if (col) bm[ 0] = paldata[col];
-			col = (mydword>>24)&0xf; if (col) bm[ 1] = paldata[col];
-			col = (mydword>>20)&0xf; if (col) bm[ 2] = paldata[col];
-			col = (mydword>>16)&0xf; if (col) bm[ 3] = paldata[col];
-			col = (mydword>>12)&0xf; if (col) bm[ 4] = paldata[col];
-			col = (mydword>> 8)&0xf; if (col) bm[ 5] = paldata[col];
-			col = (mydword>> 4)&0xf; if (col) bm[ 6] = paldata[col];
-			col = (mydword>> 0)&0xf; if (col) bm[ 7] = paldata[col];
-
-			mydword = (fspr[0]<<0)|(fspr[1]<<8)|(fspr[2]<<16)|(fspr[3]<<24);
-			col = (mydword>>28)&0xf; if (col) bm[ 8] = paldata[col];
-			col = (mydword>>24)&0xf; if (col) bm[ 9] = paldata[col];
-			col = (mydword>>20)&0xf; if (col) bm[10] = paldata[col];
-			col = (mydword>>16)&0xf; if (col) bm[11] = paldata[col];
-			col = (mydword>>12)&0xf; if (col) bm[12] = paldata[col];
-			col = (mydword>> 8)&0xf; if (col) bm[13] = paldata[col];
-			col = (mydword>> 4)&0xf; if (col) bm[14] = paldata[col];
-			col = (mydword>> 0)&0xf; if (col) bm[15] = paldata[col];
+			UINT32 w = neogeo_read_le32(fspr + 4);
+			if (w)
+			{
+				UINT32 c;
+				c = (w >> 28) & 0xf; if (c) bm[ 0] = (UINT16)paldata[c];
+				c = (w >> 24) & 0xf; if (c) bm[ 1] = (UINT16)paldata[c];
+				c = (w >> 20) & 0xf; if (c) bm[ 2] = (UINT16)paldata[c];
+				c = (w >> 16) & 0xf; if (c) bm[ 3] = (UINT16)paldata[c];
+				c = (w >> 12) & 0xf; if (c) bm[ 4] = (UINT16)paldata[c];
+				c = (w >>  8) & 0xf; if (c) bm[ 5] = (UINT16)paldata[c];
+				c = (w >>  4) & 0xf; if (c) bm[ 6] = (UINT16)paldata[c];
+				c = (w      ) & 0xf; if (c) bm[ 7] = (UINT16)paldata[c];
+			}
+			w = neogeo_read_le32(fspr);
+			if (w)
+			{
+				UINT32 c;
+				c = (w >> 28) & 0xf; if (c) bm[ 8] = (UINT16)paldata[c];
+				c = (w >> 24) & 0xf; if (c) bm[ 9] = (UINT16)paldata[c];
+				c = (w >> 20) & 0xf; if (c) bm[10] = (UINT16)paldata[c];
+				c = (w >> 16) & 0xf; if (c) bm[11] = (UINT16)paldata[c];
+				c = (w >> 12) & 0xf; if (c) bm[12] = (UINT16)paldata[c];
+				c = (w >>  8) & 0xf; if (c) bm[13] = (UINT16)paldata[c];
+				c = (w >>  4) & 0xf; if (c) bm[14] = (UINT16)paldata[c];
+				c = (w      ) & 0xf; if (c) bm[15] = (UINT16)paldata[c];
+			}
 		}
 		else
 		{
-			char *zoomx_draw = zoomx_draw_tables[zx];
-
-			mydword = (fspr[4]<<0)|(fspr[5]<<8)|(fspr[6]<<16)|(fspr[7]<<24);
-			if (zoomx_draw[ 0]) { col = (mydword>>28)&0xf; if (col) *bm = paldata[col]; bm++; }
-			if (zoomx_draw[ 1]) { col = (mydword>>24)&0xf; if (col) *bm = paldata[col]; bm++; }
-			if (zoomx_draw[ 2]) { col = (mydword>>20)&0xf; if (col) *bm = paldata[col]; bm++; }
-			if (zoomx_draw[ 3]) { col = (mydword>>16)&0xf; if (col) *bm = paldata[col]; bm++; }
-			if (zoomx_draw[ 4]) { col = (mydword>>12)&0xf; if (col) *bm = paldata[col]; bm++; }
-			if (zoomx_draw[ 5]) { col = (mydword>> 8)&0xf; if (col) *bm = paldata[col]; bm++; }
-			if (zoomx_draw[ 6]) { col = (mydword>> 4)&0xf; if (col) *bm = paldata[col]; bm++; }
-			if (zoomx_draw[ 7]) { col = (mydword>> 0)&0xf; if (col) *bm = paldata[col]; bm++; }
-
-			mydword = (fspr[0]<<0)|(fspr[1]<<8)|(fspr[2]<<16)|(fspr[3]<<24);
-			if (zoomx_draw[ 8]) { col = (mydword>>28)&0xf; if (col) *bm = paldata[col]; bm++; }
-			if (zoomx_draw[ 9]) { col = (mydword>>24)&0xf; if (col) *bm = paldata[col]; bm++; }
-			if (zoomx_draw[10]) { col = (mydword>>20)&0xf; if (col) *bm = paldata[col]; bm++; }
-			if (zoomx_draw[11]) { col = (mydword>>16)&0xf; if (col) *bm = paldata[col]; bm++; }
-			if (zoomx_draw[12]) { col = (mydword>>12)&0xf; if (col) *bm = paldata[col]; bm++; }
-			if (zoomx_draw[13]) { col = (mydword>> 8)&0xf; if (col) *bm = paldata[col]; bm++; }
-			if (zoomx_draw[14]) { col = (mydword>> 4)&0xf; if (col) *bm = paldata[col]; bm++; }
-			if (zoomx_draw[15]) { col = (mydword>> 0)&0xf; if (col) *bm = paldata[col]; bm++; }
+			UINT32 w = neogeo_read_le32(fspr);
+			if (w)
+			{
+				UINT32 c;
+				c = (w      ) & 0xf; if (c) bm[ 0] = (UINT16)paldata[c];
+				c = (w >>  4) & 0xf; if (c) bm[ 1] = (UINT16)paldata[c];
+				c = (w >>  8) & 0xf; if (c) bm[ 2] = (UINT16)paldata[c];
+				c = (w >> 12) & 0xf; if (c) bm[ 3] = (UINT16)paldata[c];
+				c = (w >> 16) & 0xf; if (c) bm[ 4] = (UINT16)paldata[c];
+				c = (w >> 20) & 0xf; if (c) bm[ 5] = (UINT16)paldata[c];
+				c = (w >> 24) & 0xf; if (c) bm[ 6] = (UINT16)paldata[c];
+				c = (w >> 28) & 0xf; if (c) bm[ 7] = (UINT16)paldata[c];
+			}
+			w = neogeo_read_le32(fspr + 4);
+			if (w)
+			{
+				UINT32 c;
+				c = (w      ) & 0xf; if (c) bm[ 8] = (UINT16)paldata[c];
+				c = (w >>  4) & 0xf; if (c) bm[ 9] = (UINT16)paldata[c];
+				c = (w >>  8) & 0xf; if (c) bm[10] = (UINT16)paldata[c];
+				c = (w >> 12) & 0xf; if (c) bm[11] = (UINT16)paldata[c];
+				c = (w >> 16) & 0xf; if (c) bm[12] = (UINT16)paldata[c];
+				c = (w >> 20) & 0xf; if (c) bm[13] = (UINT16)paldata[c];
+				c = (w >> 24) & 0xf; if (c) bm[14] = (UINT16)paldata[c];
+				c = (w >> 28) & 0xf; if (c) bm[15] = (UINT16)paldata[c];
+			}
 		}
 	}
-	else		/* normal */
+	else
 	{
-		if (zx == 0x0f)		/* fixed */
-		{
-			mydword = (fspr[0]<<0)|(fspr[1]<<8)|(fspr[2]<<16)|(fspr[3]<<24);
-			col = (mydword>> 0)&0xf; if (col) bm[ 0] = paldata[col];
-			col = (mydword>> 4)&0xf; if (col) bm[ 1] = paldata[col];
-			col = (mydword>> 8)&0xf; if (col) bm[ 2] = paldata[col];
-			col = (mydword>>12)&0xf; if (col) bm[ 3] = paldata[col];
-			col = (mydword>>16)&0xf; if (col) bm[ 4] = paldata[col];
-			col = (mydword>>20)&0xf; if (col) bm[ 5] = paldata[col];
-			col = (mydword>>24)&0xf; if (col) bm[ 6] = paldata[col];
-			col = (mydword>>28)&0xf; if (col) bm[ 7] = paldata[col];
+		unsigned int lc = zoomx_lo_cnt[zx];
+		unsigned int hc = zoomx_hi_cnt[zx];
+		unsigned int i;
 
-			mydword = (fspr[4]<<0)|(fspr[5]<<8)|(fspr[6]<<16)|(fspr[7]<<24);
-			col = (mydword>> 0)&0xf; if (col) bm[ 8] = paldata[col];
-			col = (mydword>> 4)&0xf; if (col) bm[ 9] = paldata[col];
-			col = (mydword>> 8)&0xf; if (col) bm[10] = paldata[col];
-			col = (mydword>>12)&0xf; if (col) bm[11] = paldata[col];
-			col = (mydword>>16)&0xf; if (col) bm[12] = paldata[col];
-			col = (mydword>>20)&0xf; if (col) bm[13] = paldata[col];
-			col = (mydword>>24)&0xf; if (col) bm[14] = paldata[col];
-			col = (mydword>>28)&0xf; if (col) bm[15] = paldata[col];
+		if (flipx)
+		{
+			if (lc)
+			{
+				UINT32 w = neogeo_read_le32(fspr + 4);
+				if (w)
+				{
+					const UINT8 *sh = zoomx_flip_lo_sh[zx];
+					for (i = 0; i < lc; i++)
+					{
+						UINT32 c = (w >> sh[i]) & 0xf;
+						if (c) bm[i] = (UINT16)paldata[c];
+					}
+				}
+				bm += lc;
+			}
+			if (hc)
+			{
+				UINT32 w = neogeo_read_le32(fspr);
+				if (w)
+				{
+					const UINT8 *sh = zoomx_flip_hi_sh[zx];
+					for (i = 0; i < hc; i++)
+					{
+						UINT32 c = (w >> sh[i]) & 0xf;
+						if (c) bm[i] = (UINT16)paldata[c];
+					}
+				}
+			}
 		}
 		else
 		{
-			char *zoomx_draw = zoomx_draw_tables[zx];
-
-			mydword = (fspr[0]<<0)|(fspr[1]<<8)|(fspr[2]<<16)|(fspr[3]<<24);
-			if (zoomx_draw[ 0]) { col = (mydword>> 0)&0xf; if (col) *bm = paldata[col]; bm++; }
-			if (zoomx_draw[ 1]) { col = (mydword>> 4)&0xf; if (col) *bm = paldata[col]; bm++; }
-			if (zoomx_draw[ 2]) { col = (mydword>> 8)&0xf; if (col) *bm = paldata[col]; bm++; }
-			if (zoomx_draw[ 3]) { col = (mydword>>12)&0xf; if (col) *bm = paldata[col]; bm++; }
-			if (zoomx_draw[ 4]) { col = (mydword>>16)&0xf; if (col) *bm = paldata[col]; bm++; }
-			if (zoomx_draw[ 5]) { col = (mydword>>20)&0xf; if (col) *bm = paldata[col]; bm++; }
-			if (zoomx_draw[ 6]) { col = (mydword>>24)&0xf; if (col) *bm = paldata[col]; bm++; }
-			if (zoomx_draw[ 7]) { col = (mydword>>28)&0xf; if (col) *bm = paldata[col]; bm++; }
-
-			mydword = (fspr[4]<<0)|(fspr[5]<<8)|(fspr[6]<<16)|(fspr[7]<<24);
-			if (zoomx_draw[ 8]) { col = (mydword>> 0)&0xf; if (col) *bm = paldata[col]; bm++; }
-			if (zoomx_draw[ 9]) { col = (mydword>> 4)&0xf; if (col) *bm = paldata[col]; bm++; }
-			if (zoomx_draw[10]) { col = (mydword>> 8)&0xf; if (col) *bm = paldata[col]; bm++; }
-			if (zoomx_draw[11]) { col = (mydword>>12)&0xf; if (col) *bm = paldata[col]; bm++; }
-			if (zoomx_draw[12]) { col = (mydword>>16)&0xf; if (col) *bm = paldata[col]; bm++; }
-			if (zoomx_draw[13]) { col = (mydword>>20)&0xf; if (col) *bm = paldata[col]; bm++; }
-			if (zoomx_draw[14]) { col = (mydword>>24)&0xf; if (col) *bm = paldata[col]; bm++; }
-			if (zoomx_draw[15]) { col = (mydword>>28)&0xf; if (col) *bm = paldata[col]; bm++; }
+			if (lc)
+			{
+				UINT32 w = neogeo_read_le32(fspr);
+				if (w)
+				{
+					const UINT8 *sh = zoomx_norm_lo_sh[zx];
+					for (i = 0; i < lc; i++)
+					{
+						UINT32 c = (w >> sh[i]) & 0xf;
+						if (c) bm[i] = (UINT16)paldata[c];
+					}
+				}
+				bm += lc;
+			}
+			if (hc)
+			{
+				UINT32 w = neogeo_read_le32(fspr + 4);
+				if (w)
+				{
+					const UINT8 *sh = zoomx_norm_hi_sh[zx];
+					for (i = 0; i < hc; i++)
+					{
+						UINT32 c = (w >> sh[i]) & 0xf;
+						if (c) bm[i] = (UINT16)paldata[c];
+					}
+				}
+			}
 		}
 	}
 }
 
-
-
 /******************************************************************************/
 
-
-static void neogeo_draw_sprite( int my, int sx, int sy, int zx, int zy, int offs, int fullmode, UINT16 **line, const struct rectangle *cliprect, int scanline )
+static void neogeo_draw_sprite_span(int sx, int min_spriteline, int zx, int zy,
+		int offs, int fullmode, UINT16 **line, int y_start, int y_end,
+		const struct GfxElement *gfx)
 {
-	int drawn_lines = 0;
-	UINT8 *zoomy_rom;
-	int tileno,tileatr;
-	int min_spriteline;
-	int max_spriteline;
-	int tile,yoffs;
-	int zoom_line;
-	int invert=0;
-	struct GfxElement *gfx=Machine->gfx[2]; /* Save constant struct dereference */
-	zoomy_rom = memory_region_gfx4 + (zy << 8);
+	const UINT8 *zoomy_rom = memory_region_gfx4 + (zy << 8);
+	const unsigned int *pen_usage = gfx->pen_usage;
+	const pen_t *colortable = gfx->colortable;
+	const UINT16 *spr_ram = &neogeo_vidram16[offs];
+	const UINT8 *gfx3 = memory_region_gfx3;
+	const unsigned int tile_mask = no_of_tiles_mask;
+	const unsigned int tile_count = (unsigned int)no_of_tiles;
+	const unsigned int anim_cnt = neogeo_frame_counter;
+	const int ht = high_tile, vht = vhigh_tile, vvht = vvhigh_tile;
+	const int full_zy = (fullmode && zy) ? (zy + 1) : 0;
+	const int full_period = full_zy << 1;
+	int prev_tile = -1;
+	int skip_tile = 1;
+	int cached_flipx = 0;
+	int cached_flipy = 0;
+	const UINT8 *cached_fspr = NULL;
+	const pen_t *cached_pal = NULL;
+	int scan;
 
-	/* the maximum value for my is 0x200 */
-	min_spriteline = sy & 0x1ff;
-	max_spriteline = (sy + my*0x10)&0x1ff;
+	for (scan = y_start; scan <= y_end; scan++)
+	{
+		int drawn_lines = (scan - min_spriteline) & 0x1ff;
+		int zoom_line = drawn_lines & 0xff;
+		int invert = 0;
+		UINT8 zy_byte;
+		int tile, yoffs;
 
-	/* work out if we need to draw the sprite on this scanline */
-	/******* CHECK THE LOGIC HERE, NOT WELL TESTED */
-	if (my == 0x20)
-	{
-		/* if its a full strip we obviously want to draw */
-		drawn_lines = (scanline - min_spriteline)&0x1ff;
-	}
-	else if (min_spriteline < max_spriteline)
-	{
-		/* if the minimum is lower than the maximum we draw anytihng between the two */
-
-		if ((scanline >=min_spriteline) && (scanline < max_spriteline))
-			drawn_lines = (scanline - min_spriteline)&0x1ff;
-		else
-			return; /* outside of sprite */
-
-	}
-	else if (min_spriteline > max_spriteline)
-	{
-		/* if the minimum is higher than the maxium it has wrapped so we draw anything outside outside the two */
-		if ( (scanline < max_spriteline) || (scanline >= min_spriteline) )
-			drawn_lines = (scanline - min_spriteline)&0x1ff; // check!
-		else
-			return; /* outside of sprite */
-	}
-	else
-	{
-		return; /* outside of sprite */
-	}
-
-	zoom_line = drawn_lines & 0xff;
-	if (drawn_lines & 0x100)
-	{
-		zoom_line ^= 0xff;
-		invert = 1;
-	}
-	if (fullmode)	/* fix for joyjoy, trally... */
-	{
-		if (zy)
+		if (drawn_lines & 0x100)
 		{
-			zoom_line %= 2*(zy+1);	/* fixed */
-			if (zoom_line >= (zy+1))	/* fixed */
+			zoom_line ^= 0xff;
+			invert = 1;
+		}
+		if (full_zy)
+		{
+			if (zoom_line >= full_period)
+				zoom_line %= full_period;
+			if (zoom_line >= full_zy)
 			{
-				zoom_line = 2*(zy+1)-1 - zoom_line;	/* fixed */
+				zoom_line = full_period - 1 - zoom_line;
 				invert ^= 1;
 			}
 		}
+
+		zy_byte = zoomy_rom[zoom_line];
+		yoffs = zy_byte & 0x0f;
+		tile = zy_byte >> 4;
+		if (invert)
+		{
+			tile ^= 0x1f;
+			yoffs ^= 0x0f;
+		}
+
+		if (tile != prev_tile)
+		{
+			unsigned int tileno = spr_ram[tile << 1];
+			unsigned int tileatr = spr_ram[(tile << 1) + 1];
+
+			if (  ht && (tileatr & 0x10)) tileno += 0x10000;
+			if ( vht && (tileatr & 0x20)) tileno += 0x20000;
+			if (vvht && (tileatr & 0x40)) tileno += 0x40000;
+
+			if (tileatr & 0x08) tileno = (tileno & ~7u) | (anim_cnt & 7u);
+			else if (tileatr & 0x04) tileno = (tileno & ~3u) | (anim_cnt & 3u);
+
+			if (tile_mask) tileno &= tile_mask;
+			else if (tileno >= tile_count) tileno %= tile_count;
+
+			prev_tile = tile;
+			skip_tile = ((pen_usage[tileno] & ~1u) == 0);
+			if (!skip_tile)
+			{
+				cached_fspr = gfx3 + ((size_t)tileno << 7);
+				cached_pal = &colortable[(tileatr >> 8) << 4];
+				cached_flipx = tileatr & 0x01;
+				cached_flipy = (tileatr & 0x02) ? 0x0f : 0;
+			}
+		}
+
+		if (!skip_tile)
+		{
+			yoffs ^= cached_flipy;
+			neogeo_draw_row_fast(line[scan] + sx, cached_fspr + (yoffs << 3),
+					cached_pal, cached_flipx, zx);
+		}
 	}
-
-	yoffs = zoomy_rom[zoom_line] & 0x0f;
-	tile = zoomy_rom[zoom_line] >> 4;
-	if (invert)
-	{
-		tile ^= 0x1f;
-		yoffs ^= 0x0f;
-	}
-
-	tileno	= neogeo_vidram16[offs+2*tile];
-	tileatr = neogeo_vidram16[offs+2*tile+1];
-
-	if (  high_tile && (tileatr & 0x10)) tileno+=0x10000;
-	if ( vhigh_tile && (tileatr & 0x20)) tileno+=0x20000;
-	if (vvhigh_tile && (tileatr & 0x40)) tileno+=0x40000;
-
-	if (tileatr & 0x08) tileno=(tileno&~7)|(neogeo_frame_counter&7);	/* fixed */
-	else if (tileatr & 0x04) tileno=(tileno&~3)|(neogeo_frame_counter&3);	/* fixed */
-
-	if (tileatr & 0x02) yoffs ^= 0x0f;	/* flip y */
-
-	NeoMVSDrawGfxLine((UINT16 **)line,
-			gfx,
-			tileno,
-			tileatr >> 8,
-			tileatr & 0x01,	/* flip x */
-			sx,scanline,zx,yoffs,
-			cliprect
-		);
-
 }
 
 static void neogeo_draw_s_layer(struct mame_bitmap *bitmap, const struct rectangle *cliprect)
@@ -812,32 +875,38 @@ static void neogeo_draw_s_layer(struct mame_bitmap *bitmap, const struct rectang
 
 VIDEO_UPDATE( neogeo )
 {
-	int sx =0,sy =0,my =0,zx = 0x0f, zy = 0xff;
+	int sx = 0, sy = 0, my = 0, zx = 0x0f, zy = 0xff;
 	int count;
-	int offs;
-	int t1,t2,t3;
+	int t1, t2, t3;
 	char fullmode = 0;
-	void **line=bitmap->line;
-	int scan;
+	UINT16 **line = (UINT16 **)bitmap->line;
+	const struct GfxElement *gfx = Machine->gfx[2];
+	const int min_y = cliprect->min_y;
+	const int max_y = cliprect->max_y;
 
 	fillbitmap(bitmap,Machine->pens[4095],cliprect);
 
-	for (scan = cliprect->min_y; scan <= cliprect->max_y ; scan++)
+	/* Process Sprite List once per frame (sprite-outer, scanline-inner).
+	 * Preserves exact 0..383 painter's order at every pixel while eliminating
+	 * 224x redundant sprite-header decoding and out-of-range scanline checks. */
+	if (min_y <= max_y)
 	{
+		const UINT16 *vram_z  = &neogeo_vidram16[0x10000 >> 1];
+		const UINT16 *vram_y  = &neogeo_vidram16[0x10400 >> 1];
+		const UINT16 *vram_x  = &neogeo_vidram16[0x10800 >> 1];
 
-		/* Process Sprite List */
-		for (count = 0; count < 0x300 >> 1; count++)
+		for (count = 0; count < (0x300 >> 1); count++)
 		{
+			int min_spriteline, max_spriteline;
 
-			t3 = neogeo_vidram16[(0x10000 >> 1) + count];
-			t1 = neogeo_vidram16[(0x10400 >> 1) + count];
-
+			t3 = vram_z[count];
+			t1 = vram_y[count];
 
 			/* If this bit is set this new column is placed next to last one */
 			if (t1 & 0x40)
 			{
-				sx += zx+1;
-				if ( sx >= 0x1F0 )
+				sx += zx + 1;
+				if (sx >= 0x1F0)
 					sx -= 0x200;
 
 				/* Get new zoom for this column */
@@ -846,12 +915,12 @@ VIDEO_UPDATE( neogeo )
 			else /* nope it is a new block */
 			{
 				/* Sprite scaling */
-				t2 = neogeo_vidram16[(0x10800 >> 1) + count];
+				t2 = vram_x[count];
 				zx = (t3 >> 8) & 0x0f;
 				zy = t3 & 0xff;
 
 				sx = (t2 >> 7);
-				if ( sx >= 0x1F0 )
+				if (sx >= 0x1F0)
 					sx -= 0x200;
 
 				/* Number of tiles in this strip */
@@ -868,16 +937,44 @@ VIDEO_UPDATE( neogeo )
 					fullmode = 0;
 			}
 
-			/* No point doing anything if tile strip is 0 */
-			if (my==0) continue;
-
-			if (sx >= 320)
+			/* No point doing anything if tile strip is 0 or completely off-screen */
+			if (my == 0 || sx >= 320 || sx <= -16)
 				continue;
 
-			offs = count<<6;
+			min_spriteline = sy & 0x1ff;
+			max_spriteline = (sy + (my << 4)) & 0x1ff;
 
-			neogeo_draw_sprite( my, sx, sy, zx, zy, offs, fullmode, (UINT16 **)line, cliprect, scan );
-		}  /* for count */
+			if (my == 0x20)
+			{
+				neogeo_draw_sprite_span(sx, min_spriteline, zx, zy, count << 6,
+						fullmode, line, min_y, max_y, gfx);
+			}
+			else if (min_spriteline < max_spriteline)
+			{
+				int y0 = (min_y > min_spriteline) ? min_y : min_spriteline;
+				int y1 = (max_y < max_spriteline - 1) ? max_y : (max_spriteline - 1);
+				if (y0 <= y1)
+					neogeo_draw_sprite_span(sx, min_spriteline, zx, zy, count << 6,
+							fullmode, line, y0, y1, gfx);
+			}
+			else if (min_spriteline > max_spriteline)
+			{
+				if (min_y < max_spriteline)
+				{
+					int y1 = (max_y < max_spriteline - 1) ? max_y : (max_spriteline - 1);
+					if (min_y <= y1)
+						neogeo_draw_sprite_span(sx, min_spriteline, zx, zy, count << 6,
+								fullmode, line, min_y, y1, gfx);
+				}
+				if (max_y >= min_spriteline)
+				{
+					int y0 = (min_y > min_spriteline) ? min_y : min_spriteline;
+					if (y0 <= max_y)
+						neogeo_draw_sprite_span(sx, min_spriteline, zx, zy, count << 6,
+								fullmode, line, y0, max_y, gfx);
+				}
+			}
+		}
 	}
 	neogeo_draw_s_layer(bitmap,cliprect);
 }
