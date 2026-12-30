@@ -646,19 +646,26 @@ static int deco16_pf_update(
 	const data16_t control1)
 {
 	int rows, cols, offs, use_custom=0;
+	struct tilemap *active_tm;
+	int is_8x8 = (control1 & 0x80) != 0;
 
 	/* Toggle between 8x8 and 16x16 modes (and master enable bit) */
-	if (control1&0x80) {
+	if (is_8x8) {
 		if (!tilemap_8x8) usrintf_showmessage("Deco16: Playfield switched into 8x8 mode but no tilemap defined");
 
 		if (tilemap_8x8) tilemap_set_enable(tilemap_8x8,control0&0x80);
 		if (tilemap_16x16) tilemap_set_enable(tilemap_16x16,0);
+		active_tm = tilemap_8x8;
 	} else {
 		if (!tilemap_16x16) usrintf_showmessage("Deco16: Playfield switched into 16x16 mode but no tilemap defined");
 
 		if (tilemap_8x8) tilemap_set_enable(tilemap_8x8,0);
 		if (tilemap_16x16) tilemap_set_enable(tilemap_16x16,control0&0x80);
+		active_tm = tilemap_16x16;
 	}
+
+	if (!(control0 & 0x80) || !active_tm)
+		return 0;
 
 	/* Rowscroll enable */
 	if (rowscroll_ptr && (control1&0x60)==0x40) {
@@ -677,22 +684,25 @@ static int deco16_pf_update(
 			default: rows=1; break;
 		}
 
-		if (tilemap_16x16) {
-			tilemap_set_scroll_cols(tilemap_16x16,1);
-			tilemap_set_scroll_rows(tilemap_16x16,rows);
-			tilemap_set_scrolly(tilemap_16x16,0,scrolly);
+		if (is_8x8)
+		{
+			int rows8 = rows / 2;
+			if (rows8 < 1) rows8 = 1;
+			tilemap_set_scroll_cols(active_tm,1);
+			tilemap_set_scroll_rows(active_tm,rows8);
+			tilemap_set_scrolly(active_tm,0,scrolly);
+
+			for (offs = 0;offs < rows8;offs++)
+				tilemap_set_scrollx( active_tm, offs, scrollx + rowscroll_ptr[offs] );
+		}
+		else
+		{
+			tilemap_set_scroll_cols(active_tm,1);
+			tilemap_set_scroll_rows(active_tm,rows);
+			tilemap_set_scrolly(active_tm,0,scrolly);
 
 			for (offs = 0;offs < rows;offs++)
-				tilemap_set_scrollx( tilemap_16x16, offs, scrollx + rowscroll_ptr[offs] );
-		}
-
-		if (tilemap_8x8) {
-			tilemap_set_scroll_cols(tilemap_8x8,1);
-			tilemap_set_scroll_rows(tilemap_8x8,rows/2);
-			tilemap_set_scrolly(tilemap_8x8,0,scrolly);
-
-			for (offs = 0;offs < rows/2;offs++)
-				tilemap_set_scrollx( tilemap_8x8, offs, scrollx + rowscroll_ptr[offs] );
+				tilemap_set_scrollx( active_tm, offs, scrollx + rowscroll_ptr[offs] );
 		}
 	}
 	else if (rowscroll_ptr && (control1&0x60)==0x20) { /* Column scroll */
@@ -704,57 +714,26 @@ static int deco16_pf_update(
 		if (!cols) cols=1024;
 		cols=1024 / cols;
 
-		if (tilemap_16x16) {
-			tilemap_set_scroll_cols(tilemap_16x16,cols);
-			tilemap_set_scroll_rows(tilemap_16x16,1);
-			tilemap_set_scrollx(tilemap_16x16,0,scrollx );
+		tilemap_set_scroll_cols(active_tm,cols);
+		tilemap_set_scroll_rows(active_tm,1);
+		tilemap_set_scrollx(active_tm,0,scrollx );
 
-			for (offs=0 ; offs < cols;offs++)
-				tilemap_set_scrolly( tilemap_16x16, offs, scrolly + rowscroll_ptr[(offs&mask)+0x200] );
-		}
-
-		if (tilemap_8x8) {
-			tilemap_set_scroll_cols(tilemap_8x8,cols);
-			tilemap_set_scroll_rows(tilemap_8x8,1);
-			tilemap_set_scrollx(tilemap_8x8,0,scrollx );
-
-			for (offs=0 ; offs < cols;offs++)
-				tilemap_set_scrolly( tilemap_8x8,offs, scrolly + rowscroll_ptr[(offs&mask)+0x200] );
-		}
+		for (offs=0 ; offs < cols;offs++)
+			tilemap_set_scrolly( active_tm, offs, scrolly + rowscroll_ptr[(offs&mask)+0x200] );
 	}
 	else if (control1&0x60) {
 		/* Simultaneous row & column scroll requested - use custom renderer */
 		use_custom=1;
 
-		if (tilemap_16x16) {
-			tilemap_set_scroll_rows(tilemap_16x16,1);
-			tilemap_set_scroll_cols(tilemap_16x16,1);
-			tilemap_set_scrollx( tilemap_16x16,0, scrollx );
-			tilemap_set_scrolly( tilemap_16x16,0, scrolly );
-		}
-
-		if (tilemap_8x8) {
-			tilemap_set_scroll_rows(tilemap_8x8,1);
-			tilemap_set_scroll_cols(tilemap_8x8,1);
-			tilemap_set_scrollx( tilemap_8x8,0, scrollx );
-			tilemap_set_scrolly( tilemap_8x8,0, scrolly );
-
-		}
-
+		tilemap_set_scroll_rows(active_tm,1);
+		tilemap_set_scroll_cols(active_tm,1);
+		tilemap_set_scrollx( active_tm,0, scrollx );
+		tilemap_set_scrolly( active_tm,0, scrolly );
 	} else {
-		if (tilemap_16x16) {
-			tilemap_set_scroll_rows(tilemap_16x16,1);
-			tilemap_set_scroll_cols(tilemap_16x16,1);
-			tilemap_set_scrollx( tilemap_16x16,0, scrollx );
-			tilemap_set_scrolly( tilemap_16x16,0, scrolly );
-		}
-
-		if (tilemap_8x8) {
-			tilemap_set_scroll_rows(tilemap_8x8,1);
-			tilemap_set_scroll_cols(tilemap_8x8,1);
-			tilemap_set_scrollx( tilemap_8x8,0, scrollx );
-			tilemap_set_scrolly( tilemap_8x8,0, scrolly );
-		}
+		tilemap_set_scroll_rows(active_tm,1);
+		tilemap_set_scroll_cols(active_tm,1);
+		tilemap_set_scrollx( active_tm,0, scrollx );
+		tilemap_set_scrolly( active_tm,0, scrolly );
 	}
 
 	return use_custom;
@@ -870,59 +849,173 @@ void deco16_pdrawgfx(struct mame_bitmap *dest,const struct GfxElement *gfx,
 		unsigned int code,unsigned int color,int flipx,int flipy,int sx,int sy,
 		const struct rectangle *clip,int transparency,int transparent_color,UINT32 pri_mask,UINT32 sprite_mask,UINT8 write_pri)
 {
-	int ox,oy,cx,cy;
-	int x_index,y_index,x,y;
+	int ox,oy,cx,cy,rows;
+	int min_x,max_x,min_y,max_y;
+	int y_index,y_step,x_off,x,y;
+	const pen_t *pal;
+	int source_base, line_mod;
+	int is_alpha, fast_alpha50;
+	UINT8 pri_m = (UINT8)pri_mask;
+	UINT8 spr_m = (UINT8)sprite_mask;
 
-	const pen_t *pal = &gfx->colortable[gfx->color_granularity * (color % gfx->total_colors)];
-	int source_base = (code % gfx->total_elements) * gfx->height;
+	/* check bounds against clip rect */
+	min_x = clip ? clip->min_x : 0;
+	max_x = clip ? clip->max_x : 319;
+	min_y = clip ? clip->min_y : 0;
+	max_y = clip ? clip->max_y : 247;
+	if (min_x < 0) min_x = 0;
+	if (min_y < 0) min_y = 0;
+	if (max_x >= dest->width)  max_x = dest->width - 1;
+	if (max_y >= dest->height) max_y = dest->height - 1;
 
-	/* check bounds */
 	ox = sx;
 	oy = sy;
 
-	if (sx>319 || sy>247 || sx<-15 || sy<-7)
+	if (sx > max_x || sy > max_y || sx + 15 < min_x || sy + 15 < min_y)
 		return;
 
-	if (sy<0) sy=0;
-	if (sx<0) sx=0;
-	if (sx>319) cx=319;
-	else cx=ox+16;
+	if (sy < min_y) sy = min_y;
+	if (sx < min_x) sx = min_x;
+	cx = ox + 16;
+	if (cx > max_x + 1) cx = max_x + 1;
 
-	cy=(sy-oy);
+	cy = sy - oy;
+	rows = 16 - cy;
+	if (sy + rows > max_y + 1)
+		rows = max_y + 1 - sy;
 
-	if (flipy) y_index=15-cy; else y_index=cy;
+	if (color >= (unsigned int)gfx->total_colors)
+		color %= (unsigned int)gfx->total_colors;
+	if (code >= (unsigned int)gfx->total_elements)
+		code %= (unsigned int)gfx->total_elements;
 
-	for( y=0; y<16-cy; y++ )
+	pal = &gfx->colortable[gfx->color_granularity * color];
+	line_mod = gfx->line_modulo;
+	source_base = (int)(code * (unsigned int)gfx->height);
+
+	if (flipy) { y_index = 15 - cy; y_step = -1; }
+	else       { y_index = cy;      y_step = 1;  }
+
+	x_off = flipx ? (15 - (sx - ox)) : (sx - ox);
+	is_alpha = (transparency == TRANSPARENCY_ALPHA);
+	fast_alpha50 = is_alpha && (alpha_cache.alphas == alpha_cache.alpha[0x81]);
+
+	if (!is_alpha)
 	{
-		UINT8 *source = gfx->gfxdata + ((source_base+y_index) * gfx->line_modulo);
-		UINT32 *destb = (UINT32 *)dest->line[sy];
-		UINT8 *pri = priority_bitmap->line[sy];
-		UINT8 *spri = sprite_priority_bitmap->line[sy];
-
-		if (flipx) { source+=15-(sx-ox); x_index=-1; } else { x_index=1; source+=(sx-ox); }
-
-		for (x=sx; x<cx; x++)
+		for (y = 0; y < rows; y++, sy++, y_index += y_step)
 		{
-			int c = *source;
-			if( c != transparent_color )
-			{
-				if (pri_mask>pri[x] && sprite_mask>spri[x]) {
-					if (transparency == TRANSPARENCY_ALPHA)
-						destb[x] = alpha_blend32(destb[x], pal[c]);
-					else
-						destb[x] = pal[c];
-					if (write_pri)
-						pri[x] |= pri_mask;
-				}
-				spri[x]|=sprite_mask;
-			}
-			source+=x_index;
-		}
+			const UINT8 *source = gfx->gfxdata + ((source_base + y_index) * line_mod) + x_off;
+			UINT32 *destb = (UINT32 *)dest->line[sy];
+			UINT8 *pri = (UINT8 *)priority_bitmap->line[sy];
+			UINT8 *spri = (UINT8 *)sprite_priority_bitmap->line[sy];
 
-		sy++;
-		if (sy>247)
-			return;
-		if (flipy) y_index--; else y_index++;
+			if (!flipx)
+			{
+				for (x = sx; x < cx; x++, source++)
+				{
+					int c = *source;
+					if (c != transparent_color)
+					{
+						if (pri_m > pri[x] && spr_m > spri[x])
+						{
+							destb[x] = pal[c];
+							if (write_pri)
+								pri[x] |= pri_m;
+						}
+						spri[x] |= spr_m;
+					}
+				}
+			}
+			else
+			{
+				for (x = sx; x < cx; x++, source--)
+				{
+					int c = *source;
+					if (c != transparent_color)
+					{
+						if (pri_m > pri[x] && spr_m > spri[x])
+						{
+							destb[x] = pal[c];
+							if (write_pri)
+								pri[x] |= pri_m;
+						}
+						spri[x] |= spr_m;
+					}
+				}
+			}
+		}
+	}
+	else if (fast_alpha50)
+	{
+		/* Fast 50% XRGB8888 blend: avoids 6 alpha_cache table lookups per pixel */
+		for (y = 0; y < rows; y++, sy++, y_index += y_step)
+		{
+			const UINT8 *source = gfx->gfxdata + ((source_base + y_index) * line_mod) + x_off;
+			UINT32 *destb = (UINT32 *)dest->line[sy];
+			UINT8 *pri = (UINT8 *)priority_bitmap->line[sy];
+			UINT8 *spri = (UINT8 *)sprite_priority_bitmap->line[sy];
+
+			if (!flipx)
+			{
+				for (x = sx; x < cx; x++, source++)
+				{
+					int c = *source;
+					if (c != transparent_color)
+					{
+						if (pri_m > pri[x] && spr_m > spri[x])
+						{
+							destb[x] = ((destb[x] & 0x00fefefeU) + (pal[c] & 0x00fefefeU)) >> 1;
+							if (write_pri)
+								pri[x] |= pri_m;
+						}
+						spri[x] |= spr_m;
+					}
+				}
+			}
+			else
+			{
+				for (x = sx; x < cx; x++, source--)
+				{
+					int c = *source;
+					if (c != transparent_color)
+					{
+						if (pri_m > pri[x] && spr_m > spri[x])
+						{
+							destb[x] = ((destb[x] & 0x00fefefeU) + (pal[c] & 0x00fefefeU)) >> 1;
+							if (write_pri)
+								pri[x] |= pri_m;
+						}
+						spri[x] |= spr_m;
+					}
+				}
+			}
+		}
+	}
+	else
+	{
+		int x_step = flipx ? -1 : 1;
+		for (y = 0; y < rows; y++, sy++, y_index += y_step)
+		{
+			const UINT8 *source = gfx->gfxdata + ((source_base + y_index) * line_mod) + x_off;
+			UINT32 *destb = (UINT32 *)dest->line[sy];
+			UINT8 *pri = (UINT8 *)priority_bitmap->line[sy];
+			UINT8 *spri = (UINT8 *)sprite_priority_bitmap->line[sy];
+
+			for (x = sx; x < cx; x++, source += x_step)
+			{
+				int c = *source;
+				if (c != transparent_color)
+				{
+					if (pri_m > pri[x] && spr_m > spri[x])
+					{
+						destb[x] = alpha_blend32(destb[x], pal[c]);
+						if (write_pri)
+							pri[x] |= pri_m;
+					}
+					spri[x] |= spr_m;
+				}
+			}
+		}
 	}
 }
 
