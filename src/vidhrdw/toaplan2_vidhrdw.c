@@ -1551,7 +1551,7 @@ VIDEO_UPDATE( batsugun_1 )
 	int priority;
 
 	static int bg1=0,fg1=0,tp1=0,tp0=0;
-	UINT32 *vramp;
+	UINT32 vram_sig;
 	static int bg[2]={0,0},fg[2]={0,0},top[2]={0,0};
 
 #ifdef MAME_DEBUG
@@ -1586,14 +1586,16 @@ VIDEO_UPDATE( batsugun_1 )
 
 	fillbitmap(bitmap,Machine->pens[0],cliprect);
 
-	vramp = (UINT32*)bgvideoram16[1];
-	if(*(vramp+28)==0x225e027a){
+	/* Combine adjacent 16-bit words explicitly (low word first, matching
+	 * little-endian UINT32 layout) so MSB_FIRST hosts match identically. */
+	vram_sig = ((UINT32)bgvideoram16[1][57] << 16) | (UINT32)bgvideoram16[1][56];
+	if(vram_sig==0x225e027a){
 		bg1=0;
 		fg1=1;
-	} else if(*(vramp+28)==0x0aa50060){
+	} else if(vram_sig==0x0aa50060){
 		bg1=2;
 		fg1=1;
-	} else if(*(vramp+28)==0x02040032){
+	} else if(vram_sig==0x02040032){
 		bg1=1;
 		fg1=2;
 	} else {
@@ -1601,14 +1603,14 @@ VIDEO_UPDATE( batsugun_1 )
 		fg1=1;
 	}
 
-	vramp = (UINT32*)fgvideoram16[1];
-	if(*vramp==0x09cb006d||*vramp==0x09ab006d||*vramp==0x01c4006e)
+	vram_sig = ((UINT32)fgvideoram16[1][1] << 16) | (UINT32)fgvideoram16[1][0];
+	if(vram_sig==0x09cb006d||vram_sig==0x09ab006d||vram_sig==0x01c4006e)
 	{
 		fg1=3;
 	}
 
-	vramp = (UINT32*)topvideoram16[0];
-	if(*vramp==0x2500740)
+	vram_sig = ((UINT32)topvideoram16[0][1] << 16) | (UINT32)topvideoram16[0][0];
+	if(vram_sig==0x2500740)
 	{
 		tp0=1;
 	} else {
