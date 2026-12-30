@@ -388,29 +388,48 @@ int arm_execute( int cycles )
 		{
 			HandleMul(insn);
 			R15 += 4;
+			arm_ICount -= 4;
 		}
 		else if (!(insn & 0x0c000000u)) /* Data processing */
 		{
 			HandleALU(insn);
+			arm_ICount -= ((((insn >> 12) & 0xf) == 15) ? 3 : 1);
 		}
 		else if ((insn & 0x0c000000u) == 0x04000000u) /* Single data access */
 		{
 			HandleMemSingle(insn);
 			R15 += 4;
+			if (insn & INSN_SDT_L)
+				arm_ICount -= ((((insn >> 12) & 0xf) == 15) ? 5 : 3);
+			else
+				arm_ICount -= 2;
 		}
 		else if ((insn & 0x0e000000u) == 0x08000000u ) /* Block data access */
 		{
+			data32_t mask = insn & 0xffffu;
+			int nregs = 0;
 			HandleMemBlock(insn);
 			R15 += 4;
+			while (mask)
+			{
+				mask &= mask - 1;
+				nregs++;
+			}
+			if (insn & INSN_BDT_L)
+				arm_ICount -= nregs + ((insn & 0x8000u) ? 4 : 2);
+			else
+				arm_ICount -= nregs + 1;
 		}
 		else if ((insn & 0x0e000000u) == 0x0a000000u)	/* Branch */
 		{
 			HandleBranch(insn);
+			arm_ICount -= 3;
 		}
 		else if ((insn & 0x0f000000u) == 0x0e000000u)	/* Coprocessor */
 		{
 			HandleCoPro(insn);
 			R15 += 4;
+			arm_ICount -= 1;
 		}
 		else if ((insn & 0x0f000000u) == 0x0f000000u)	/* Software interrupt */
 		{
@@ -418,6 +437,7 @@ int arm_execute( int cycles )
 			R15 = eARM_MODE_SVC;	/* Set SVC mode so PC is saved to correct R14 bank */
 			SetRegister( 14, pc );	/* save PC */
 			R15 = (pc&PSR_MASK)|(pc&IRQ_MASK)|0x8|eARM_MODE_SVC|I_MASK|(pc&MODE_MASK);
+			arm_ICount -= 3;
 		}
 		else /* Undefined */
 		{
@@ -426,10 +446,8 @@ int arm_execute( int cycles )
 			arm_ICount -= S_CYCLE;
 			R15 += 4;
 		}
-		
+
 		arm_check_irq_state();
-		
-		arm_ICount -= 3;
 	} while( arm_ICount > 0 );
 
 	return cycles - arm_ICount;
