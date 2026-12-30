@@ -244,8 +244,8 @@ static int compute_tables(void)
 ***********************************************************************************************/
 
 #define interpolate(sample1, sample2, accum)										\
-		(sample1 * (INT32)(0x800 - (voice->accum & 0x7ff)) + 						\
-		 sample2 * (INT32)(voice->accum & 0x7ff)) >> 11;
+		(((sample1) * (INT32)(0x800 - ((accum) & 0x7ff)) + 							\
+		  (sample2) * (INT32)((accum) & 0x7ff)) >> 11);
 
 #ifdef BACKEND_INTERPOLATE
 #define backend_interpolate(sample1, sample2, position)								\
@@ -266,60 +266,62 @@ static int compute_tables(void)
 #define apply_filters(voice, sample)															\
 do																								\
 {																								\
+	INT32 k1_val = (INT32)((voice)->k1 >> 2);													\
+	INT32 k2_val = (INT32)((voice)->k2 >> 2);													\
 	/* pole 1 is always low-pass using K1 */													\
-	sample = ((INT32)(voice->k1 >> 2) * (sample - voice->o1n1) / 16384) + voice->o1n1;			\
-	voice->o1n1 = sample;																		\
+	sample = ((k1_val * (sample - (voice)->o1n1)) >> 14) + (voice)->o1n1;						\
+	(voice)->o1n1 = sample;																		\
 																								\
 	/* pole 2 is always low-pass using K1 */													\
-	sample = ((INT32)(voice->k1 >> 2) * (sample - voice->o2n1) / 16384) + voice->o2n1;			\
-	voice->o2n2 = voice->o2n1;																	\
-	voice->o2n1 = sample;																		\
+	sample = ((k1_val * (sample - (voice)->o2n1)) >> 14) + (voice)->o2n1;						\
+	(voice)->o2n2 = (voice)->o2n1;																\
+	(voice)->o2n1 = sample;																		\
 																								\
 	/* remaining poles depend on the current filter setting */									\
-	switch (voice->control & CONTROL_LPMASK)													\
+	switch ((voice)->control & CONTROL_LPMASK)													\
 	{																							\
 		case 0:																					\
 			/* pole 3 is high-pass using K2 */													\
-			sample = sample - voice->o2n2 + ((INT32)(voice->k2 >> 2) * voice->o3n1) / 32768 + voice->o3n1 / 2; \
-			voice->o3n2 = voice->o3n1;															\
-			voice->o3n1 = sample;																\
+			sample = sample - (voice)->o2n2 + ((k2_val * (voice)->o3n1) >> 15) + ((voice)->o3n1 >> 1); \
+			(voice)->o3n2 = (voice)->o3n1;														\
+			(voice)->o3n1 = sample;																\
 																								\
 			/* pole 4 is high-pass using K2 */													\
-			sample = sample - voice->o3n2 + ((INT32)(voice->k2 >> 2) * voice->o4n1) / 32768 + voice->o4n1 / 2; \
-			voice->o4n1 = sample;																\
+			sample = sample - (voice)->o3n2 + ((k2_val * (voice)->o4n1) >> 15) + ((voice)->o4n1 >> 1); \
+			(voice)->o4n1 = sample;																\
 			break;																				\
 																								\
 		case CONTROL_LP3:																		\
 			/* pole 3 is low-pass using K1 */													\
-			sample = ((INT32)(voice->k1 >> 2) * (sample - voice->o3n1) / 16384) + voice->o3n1;	\
-			voice->o3n2 = voice->o3n1;															\
-			voice->o3n1 = sample;																\
+			sample = ((k1_val * (sample - (voice)->o3n1)) >> 14) + (voice)->o3n1;				\
+			(voice)->o3n2 = (voice)->o3n1;														\
+			(voice)->o3n1 = sample;																\
 																								\
 			/* pole 4 is high-pass using K2 */													\
-			sample = sample - voice->o3n2 + ((INT32)(voice->k2 >> 2) * voice->o4n1) / 32768 + voice->o4n1 / 2; \
-			voice->o4n1 = sample;																\
+			sample = sample - (voice)->o3n2 + ((k2_val * (voice)->o4n1) >> 15) + ((voice)->o4n1 >> 1); \
+			(voice)->o4n1 = sample;																\
 			break;																				\
 																								\
 		case CONTROL_LP4:																		\
 			/* pole 3 is low-pass using K2 */													\
-			sample = ((INT32)(voice->k2 >> 2) * (sample - voice->o3n1) / 16384) + voice->o3n1;	\
-			voice->o3n2 = voice->o3n1;															\
-			voice->o3n1 = sample;																\
+			sample = ((k2_val * (sample - (voice)->o3n1)) >> 14) + (voice)->o3n1;				\
+			(voice)->o3n2 = (voice)->o3n1;														\
+			(voice)->o3n1 = sample;																\
 																								\
 			/* pole 4 is low-pass using K2 */													\
-			sample = ((INT32)(voice->k2 >> 2) * (sample - voice->o4n1) / 16384) + voice->o4n1;	\
-			voice->o4n1 = sample;																\
+			sample = ((k2_val * (sample - (voice)->o4n1)) >> 14) + (voice)->o4n1;				\
+			(voice)->o4n1 = sample;																\
 			break;																				\
 																								\
 		case CONTROL_LP4 | CONTROL_LP3:															\
 			/* pole 3 is low-pass using K1 */													\
-			sample = ((INT32)(voice->k1 >> 2) * (sample - voice->o3n1) / 16384) + voice->o3n1;	\
-			voice->o3n2 = voice->o3n1;															\
-			voice->o3n1 = sample;																\
+			sample = ((k1_val * (sample - (voice)->o3n1)) >> 14) + (voice)->o3n1;				\
+			(voice)->o3n2 = (voice)->o3n1;														\
+			(voice)->o3n1 = sample;																\
 																								\
 			/* pole 4 is low-pass using K2 */													\
-			sample = ((INT32)(voice->k2 >> 2) * (sample - voice->o4n1) / 16384) + voice->o4n1;	\
-			voice->o4n1 = sample;																\
+			sample = ((k2_val * (sample - (voice)->o4n1)) >> 14) + (voice)->o4n1;				\
+			(voice)->o4n1 = sample;																\
 			break;																				\
 	}																							\
 } while (0)
@@ -520,7 +522,7 @@ reverse:
 	/* if we stopped, process any additional envelope */
 alldone:
 	voice->accum = accum;
-	if (samples > 0)
+	if (samples > 0 && voice->ecount != 0)
 		update_envelopes(voice, samples);
 }
 
@@ -626,7 +628,7 @@ reverse:
 	/* if we stopped, process any additional envelope */
 alldone:
 	voice->accum = accum;
-	if (samples > 0)
+	if (samples > 0 && voice->ecount != 0)
 		update_envelopes(voice, samples);
 }
 
@@ -724,7 +726,7 @@ reverse:
 	/* if we stopped, process any additional envelope */
 alldone:
 	voice->accum = accum;
-	if (samples > 0)
+	if (samples > 0 && voice->ecount != 0)
 		update_envelopes(voice, samples);
 }
 
@@ -758,8 +760,14 @@ static void generate_samples(struct ES5506Chip *chip, INT32 *left, INT32 *right,
 		if (voice->start == voice->end)
 			voice->control |= CONTROL_STOP0;
 
-		/* generate from the appropriate source */
-		if (!base)
+		/* fast path: skip stopped voices without calling sample loops */
+		if (voice->control & CONTROL_STOPMASK)
+		{
+			voice->accum &= accum_mask;
+			if (voice->ecount != 0)
+				update_envelopes(voice, samples);
+		}
+		else if (!base)
 		{
 			/*logerror("NULL region base %d\n",voice->control >> 14);*/
 			generate_dummy(voice, base, left, right, samples);
@@ -808,16 +816,18 @@ static void es5506_update(int num, INT16 **buffer, int length)
 	INT16 *ldest = buffer[0];
 	INT16 *rdest = buffer[1];
 	INT32 interp;
+	INT32 output_pos = chip->output_pos;
+	const INT32 output_step = chip->output_step;
 	int remaining = length;
 	int samples_left = 0;
 
 #if MAKE_WAVS
 	/* start the logging once we have a sample rate */
-	if (chip->output_step)
+	if (output_step)
 	{
 		if (!chip->wavraw)
 		{
-			int sample_rate = (int)((double)Machine->sample_rate / (double)(1 << FRAC_BITS) * (double)chip->output_step);
+			int sample_rate = (int)((double)Machine->sample_rate / (double)(1 << FRAC_BITS) * (double)output_step);
 			chip->wavraw = wav_open("raw.wav", sample_rate, 2);
 		}
 		if (!chip->wavresample)
@@ -829,13 +839,13 @@ static void es5506_update(int num, INT16 **buffer, int length)
 	while (remaining > 0)
 	{
 		/* if we're over, grab the next samples */
-		while (chip->output_pos >= FRAC_ONE)
+		while (output_pos >= FRAC_ONE)
 		{
 			/* do we have any samples available? */
 			if (samples_left == 0)
 			{
 				/* compute how many new samples we need */
-				UINT32 final_pos = chip->output_pos + (remaining - 1) * chip->output_step;
+				UINT32 final_pos = output_pos + (remaining - 1) * output_step;
 				samples_left = final_pos >> FRAC_BITS;
 				if (samples_left > MAX_SAMPLE_CHUNK)
 					samples_left = MAX_SAMPLE_CHUNK;
@@ -853,7 +863,7 @@ static void es5506_update(int num, INT16 **buffer, int length)
 			}
 
 			/* adjust the positions */
-			chip->output_pos -= FRAC_ONE;
+			output_pos -= FRAC_ONE;
 			lprev = lcurr;
 			rprev = rcurr;
 
@@ -864,25 +874,26 @@ static void es5506_update(int num, INT16 **buffer, int length)
 		}
 
 		/* interpolate between the two current samples */
-		while (remaining > 0 && chip->output_pos < FRAC_ONE)
+		while (remaining > 0 && output_pos < FRAC_ONE)
 		{
 			/* left channel */
-			interp = backend_interpolate(lprev, lcurr, chip->output_pos);
+			interp = backend_interpolate(lprev, lcurr, output_pos);
          MAME_CLAMP_SAMPLE(interp);
 			*ldest++ = interp;
 
 			/* right channel */
-			interp = backend_interpolate(rprev, rcurr, chip->output_pos);
+			interp = backend_interpolate(rprev, rcurr, output_pos);
          MAME_CLAMP_SAMPLE(interp);
 			*rdest++ = interp;
 
 			/* advance */
-			chip->output_pos += chip->output_step;
+			output_pos += output_step;
 			remaining--;
 		}
 	}
 
 	/* remember the last samples */
+	chip->output_pos = output_pos;
 	chip->last_lsample = lprev;
 	chip->last_rsample = rprev;
 	chip->curr_lsample = lcurr;
@@ -1349,8 +1360,9 @@ static void es5506_reg_write(struct ES5506Chip *chip, offs_t offset, data8_t dat
 	if (shift != 24)
 		return;
 
-	/* force an update */
-	stream_update(chip->stream, 0);
+	/* PAGE select does not alter audio output; avoid forcing stream_update */
+	if (offset / 4 != (0x78 / 8))
+		stream_update(chip->stream, 0);
 
 	/* switch off the page and register */
 	if (chip->current_page < 0x20)
@@ -1559,8 +1571,9 @@ static data8_t es5506_reg_read(struct ES5506Chip *chip, offs_t offset)
 		fprintf(eslog, "read from %02x/%02x -> ", chip->current_page, offset / 4 * 8);
 #endif
 
-	/* force an update */
-	stream_update(chip->stream, 0);
+	/* PAGE and PAR reads do not depend on sample generation state */
+	if (offset / 4 != (0x78 / 8) && offset / 4 != (0x68 / 8))
+		stream_update(chip->stream, 0);
 
 	/* switch off the page and register */
 	if (chip->current_page < 0x20)
@@ -2043,10 +2056,9 @@ static void es5505_reg_write(struct ES5506Chip *chip, offs_t offset, data16_t da
 {
 	struct ES5506Voice *voice = &chip->voice[chip->current_page & 0x1f];
 
-	log_cb(RETRO_LOG_DEBUG, LOGPRE "%04x:ES5505 write %02x/%02x = %04x & %04x\n", activecpu_get_previouspc(), chip->current_page, offset, data, mem_mask ^ 0xffff);
-
-	/* force an update */
-	stream_update(chip->stream, 0);
+	/* PAGE select and read-only IRQV writes do not affect audio synthesis */
+	if (offset != 0x0f && offset != 0x0e)
+		stream_update(chip->stream, 0);
 
 	/* switch off the page and register */
 	if (chip->current_page < 0x20)
@@ -2259,8 +2271,14 @@ static data16_t es5505_reg_read(struct ES5506Chip *chip, offs_t offset)
 		fprintf(eslog, "read from %02x/%02x -> ", chip->current_page, offset);
 #endif
 
-	/* force an update */
-	stream_update(chip->stream, 0);
+	/* Only force stream_update when reading dynamic voice/IRQ state:
+	 * PAGE, static voice parameters (low page 0x01..0x09, 0x0d), and
+	 * Taito F3 stopped-voice ROM readback (high page O1(n-1)) don't need it. */
+	if (offset == 0x0e ||
+		(chip->current_page < 0x20 && (offset == 0x00 || offset == 0x0a || offset == 0x0b)) ||
+		(chip->current_page >= 0x20 && chip->current_page < 0x40 &&
+			(offset == 0x00 || (offset >= 0x01 && offset <= 0x06 && !(voice->control & CONTROL_STOPMASK)))))
+		stream_update(chip->stream, 0);
 
 	/* switch off the page and register */
 	if (chip->current_page < 0x20)
