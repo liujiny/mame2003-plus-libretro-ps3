@@ -148,10 +148,9 @@ static void updateAceRam(void)
 
 		if (i>255) /* Screenshots seem to suggest ACE fades do not affect playfield 1 palette (0-255) */
 		{
-			/* Yeah, this should really be fixed point, I know */
-			b = (UINT8)((float)b + (((float)fadeptb - (float)b) * (float)fadepsb/255.0f));
-			g = (UINT8)((float)g + (((float)fadeptg - (float)g) * (float)fadepsg/255.0f));
-			r = (UINT8)((float)r + (((float)fadeptr - (float)r) * (float)fadepsr/255.0f));
+			b = (UINT8)((int)b + (((int)fadeptb - (int)b) * (int)fadepsb) / 255);
+			g = (UINT8)((int)g + (((int)fadeptg - (int)g) * (int)fadepsg) / 255);
+			r = (UINT8)((int)r + (((int)fadeptr - (int)r) * (int)fadepsr) / 255);
 		}
 
 		palette_set_color(i,r,g,b);
@@ -1622,7 +1621,14 @@ static void mixDualAlphaSprites( struct mame_bitmap *bitmap, const struct rectan
 	const pen_t *pal0 = &pens[1024]; /* gfx0->color_base -> 3*/
 	const pen_t *pal1 = &pens[1536]; /* gfx1->color_base -> 4*/
 	const pen_t *pal2 = &pens[(deco32_pri&1) ? 0 : 512]; /* Machine->gfx[(deco32_pri&1) ? 1 : 2]->color_base -> 0 - 512*/
-	int x,y;
+	UINT32 col0_base[32];
+	UINT32 col1_base[16];
+	int x,y,i;
+
+	for (i = 0; i < 32; i++)
+		col0_base[i] = (i % gfx0->total_colors) * gfx0->color_granularity;
+	for (i = 0; i < 16; i++)
+		col1_base[i] = (i % gfx1->total_colors) * gfx1->color_granularity;
 
 	/* Mix sprites into main bitmap, based on priority & alpha */
 	for (y=8; y<248; y++) {
@@ -1635,15 +1641,20 @@ static void mixDualAlphaSprites( struct mame_bitmap *bitmap, const struct rectan
 		for (x=0; x<320; x++) {
 			UINT16 priColAlphaPal0=sprite0[x];
 			UINT16 priColAlphaPal1=sprite1[x];
-			UINT16 pri0=(priColAlphaPal0&0x6000)>>13;
-			UINT16 pri1=(priColAlphaPal1&0x6000)>>13;
-			UINT16 col0=((priColAlphaPal0&0x1f00)>>8) % gfx0->total_colors;
-			UINT16 col1=((priColAlphaPal1&0x0f00)>>8) % gfx1->total_colors;
-			UINT16 alpha1=priColAlphaPal1&0x8000;
+			UINT16 pri0, pri1, alpha1;
+			UINT32 p0_idx, p1_idx;
+
+			if (((priColAlphaPal0 | priColAlphaPal1) & 0xff) == 0 && !mixAlphaTilemap)
+				continue;
+
+			pri0=(priColAlphaPal0&0x6000)>>13;
+			pri1=(priColAlphaPal1&0x6000)>>13;
+			alpha1=priColAlphaPal1&0x8000;
 
 			/* Apply sprite bitmap 0 according to priority rules*/
 			if ((priColAlphaPal0&0xff)!=0)
 			{
+				p0_idx = (priColAlphaPal0 & 0xff) + col0_base[(priColAlphaPal0 & 0x1f00) >> 8];
 				/*
                     Sprite 0 priority rules:
 
@@ -1654,23 +1665,24 @@ static void mixDualAlphaSprites( struct mame_bitmap *bitmap, const struct rectan
                 */
 				if ((pri0&0x3)==0 || (pri0&0x3)==1 || ((pri0&0x3)==2 && mixAlphaTilemap)) /* Spri0 on top of everything, or under alpha playfield*/
 				{
-					destLine[x]=pal0[(priColAlphaPal0&0xff) + (gfx0->color_granularity * col0)];
+					destLine[x]=pal0[p0_idx];
 				}
 				else if ((pri0&0x3)==2) /* Spri0 under top playfield*/
 				{
 					if (tilemapPri[x]<4)
-						destLine[x]=pal0[(priColAlphaPal0&0xff) + (gfx0->color_granularity * col0)];
+						destLine[x]=pal0[p0_idx];
 				}
 				else /* Spri0 under top & middle playfields*/
 				{
 					if (tilemapPri[x]<2)
-						destLine[x]=pal0[(priColAlphaPal0&0xff) + (gfx0->color_granularity * col0)];
+						destLine[x]=pal0[p0_idx];
 				}
 			}
 
 			/* Apply sprite bitmap 1 according to priority rules*/
 			if ((priColAlphaPal1&0xff)!=0)
 			{
+				p1_idx = (priColAlphaPal1 & 0xff) + col1_base[(priColAlphaPal1 & 0x0f00) >> 8];
 				/* Apply alpha for this pixel based on Ace setting*/
 				if (alpha1)
 				{
@@ -1694,14 +1706,14 @@ static void mixDualAlphaSprites( struct mame_bitmap *bitmap, const struct rectan
 					if (pri1==0 && (((priColAlphaPal0&0xff)==0 || ((pri0&0x3)!=0 && (pri0&0x3)!=1 && (pri0&0x3)!=2))))
 					{
 						if ((deco32_pri&1)==0 || ((deco32_pri&1)==1 && tilemapPri[x]<4) || ((deco32_pri&1)==1 && mixAlphaTilemap))
-							destLine[x]=alpha_blend_r32(destLine[x], pal1[(priColAlphaPal1&0xff) + (gfx1->color_granularity * col1)], 0x80);
+							destLine[x]=alpha_blend_r32(destLine[x], pal1[p1_idx], 0x80);
 					}
 					else if (pri1==1 && ((priColAlphaPal0&0xff)==0 || ((pri0&0x3)!=0 && (pri0&0x3)!=1 && (pri0&0x3)!=2)))
-						destLine[x]=alpha_blend_r32(destLine[x], pal1[(priColAlphaPal1&0xff) + (gfx1->color_granularity * col1)], 0x80);
+						destLine[x]=alpha_blend_r32(destLine[x], pal1[p1_idx], 0x80);
 					else if (pri1==2)/* TOdo*/
-						destLine[x]=alpha_blend_r32(destLine[x], pal1[(priColAlphaPal1&0xff) + (gfx1->color_granularity * col1)], 0x80);
+						destLine[x]=alpha_blend_r32(destLine[x], pal1[p1_idx], 0x80);
 					else if (pri1==3)/* TOdo*/
-						destLine[x]=alpha_blend_r32(destLine[x], pal1[(priColAlphaPal1&0xff) + (gfx1->color_granularity * col1)], 0x80);
+						destLine[x]=alpha_blend_r32(destLine[x], pal1[p1_idx], 0x80);
 				}
 				else
 				{
@@ -1711,13 +1723,13 @@ static void mixDualAlphaSprites( struct mame_bitmap *bitmap, const struct rectan
                         Pri 0 - Under sprite 0 pri 0, over all tilemaps
                     */
 					if (pri1==0 && ((priColAlphaPal0&0xff)==0 || ((pri0&0x3)!=0)))
-						destLine[x]=pal1[(priColAlphaPal1&0xff) + (gfx1->color_granularity * col1)];
+						destLine[x]=pal1[p1_idx];
 					else if (pri1==1) /* todo*/
-						destLine[x]=pal1[(priColAlphaPal1&0xff) + (gfx1->color_granularity * col1)];
+						destLine[x]=pal1[p1_idx];
 					else if (pri1==2) /* todo*/
-						destLine[x]=pal1[(priColAlphaPal1&0xff) + (gfx1->color_granularity * col1)];
+						destLine[x]=pal1[p1_idx];
 					else if (pri1==3) /* todo*/
-						destLine[x]=pal1[(priColAlphaPal1&0xff) + (gfx1->color_granularity * col1)];
+						destLine[x]=pal1[p1_idx];
 				}
 			}
 
