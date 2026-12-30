@@ -13,55 +13,79 @@
 static void dassault_drawsprites(struct mame_bitmap *bitmap, int pf_priority)
 {
 	int x,y,sprite,colour,multi,fx,fy,inc,flash,mult;
-	int offs, bank, gfxbank;
+	int offs, bank;
 	const data16_t *spritebase;
+	const struct rectangle *vis = &Machine->visible_area;
+	const int cur_frame_odd = cpu_getcurrentframe() & 1;
+	const int flipped = flip_screen;
+	const int pri_mode = pf_priority & 3;
+	const int bank1_pmask = (pri_mode == 1) ? 16 : 64;
+	static const UINT8 bank0_pmask_lut[4] = { 128, 32, 8, 1 };
 
 	/* Have to loop over the two sprite sources */
 	for (bank=0; bank<2; bank++)
 	{
+		const struct GfxElement *gfx;
+		const UINT32 spr_mask = 1u << bank;
+
+		/* Draw the main spritebank after the other one */
+		if (bank==0)
+		{
+			spritebase=buffered_spriteram16;
+			gfx=Machine->gfx[3];
+		}
+		else
+		{
+			spritebase=buffered_spriteram16_2;
+			gfx=Machine->gfx[4];
+		}
+
 		for (offs = 0x800-4;offs >= 0; offs -= 4)
 		{
-			int trans=TRANSPARENCY_PEN, pmask=0;
-
-			/* Draw the main spritebank after the other one */
-			if (bank==0)
-			{
-				spritebase=buffered_spriteram16;
-				gfxbank=3;
-			}
-			else
-			{
-				spritebase=buffered_spriteram16_2;
-				gfxbank=4;
-			}
+			int trans, pmask, y_top, y_bot;
+			data16_t word_y, word_x;
 
 			sprite = spritebase[offs+1] & 0x7fff;
 			if (!sprite) continue;
 
-			x = spritebase[offs+2];
+			word_y = spritebase[offs];
+			flash = word_y & 0x1000;
+			if (flash && cur_frame_odd) continue;
 
-			/* Alpha on chip 2 only */
-			if (bank==1 && x&0xc000)
-				trans=TRANSPARENCY_ALPHA;
-
-			y = spritebase[offs];
-			flash=y&0x1000;
-			if (flash && (cpu_getcurrentframe() & 1)) continue;
-			colour = (x >> 9) &0x1f;
-			if (y&0x8000) colour+=32;
-
-			fx = y & 0x2000;
-			fy = y & 0x4000;
-			multi = (1 << ((y & 0x0600) >> 9)) - 1;	/* 1x, 2x, 4x, 8x height */
-
-			x = x & 0x01ff;
-			y = y & 0x01ff;
+			word_x = spritebase[offs+2];
+			x = word_x & 0x01ff;
+			y = word_y & 0x01ff;
 			if (x >= 320) x -= 512;
 			if (y >= 256) y -= 512;
 			x = 304 - x;
 			y = 240 - y;
 
-			if (x>320) continue; /* Speedup */
+			multi = (1 << ((word_y & 0x0600) >> 9)) - 1;	/* 1x, 2x, 4x, 8x height */
+
+			if (flipped) {
+				y = 240 - y;
+				x = 304 - x;
+				mult = 16;
+				y_top = y;
+				y_bot = y + mult * multi + 15;
+			}
+			else {
+				mult = -16;
+				y_top = y + mult * multi;
+				y_bot = y + 15;
+			}
+
+			/* Cull completely off-screen sprite columns before entering deco16_pdrawgfx */
+			if (x > vis->max_x || x + 15 < vis->min_x || y_bot < vis->min_y || y_top > vis->max_y)
+				continue;
+
+			/* Alpha on chip 2 only */
+			trans = (bank == 1 && (word_x & 0xc000)) ? TRANSPARENCY_ALPHA : TRANSPARENCY_PEN;
+			colour = (word_x >> 9) & 0x1f;
+			if (word_y & 0x8000) colour += 32;
+
+			fx = word_y & 0x2000;
+			fy = word_y & 0x4000;
 
 			sprite &= ~multi;
 			if (fy)
@@ -72,69 +96,29 @@ static void dassault_drawsprites(struct mame_bitmap *bitmap, int pf_priority)
 				inc = 1;
 			}
 
-			if (flip_screen) {
-				y=240-y;
-				x=304-x;
-				if (fx) fx=0; else fx=1;
-				if (fy) fy=0; else fy=1;
-				mult=16;
+			if (flipped) {
+				fx = !fx;
+				fy = !fy;
 			}
-			else mult=-16;
 
 			/* Priority */
-			switch (pf_priority&3) {
-			case 0:
-				if (bank==0) {
-					switch (spritebase[offs+2]&0xc000) {
-					case 0xc000: pmask=1; break;
-					case 0x8000: pmask=8; break;
-					case 0x4000: pmask=32; break;
-					case 0x0000: pmask=128; break;
-					}
-				} else {
-					if (spritebase[offs+2]&0x8000) pmask=64; /* Check */
-					else pmask=64;
-				}
-				break;
-
-			case 1:
-				if (bank==0) {
-					switch (spritebase[offs+2]&0xc000) {
-					case 0xc000: pmask=1; break;
-					case 0x8000: pmask=8; break;
-					case 0x4000: pmask=32; break;
-					case 0x0000: pmask=128; break;
-					}
-				} else {
-					if (spritebase[offs+2]&0x8000) pmask=16; /* Check */
-					else pmask=16;
-				}
-				break;
-
-			case 2: /* Unused */
-			case 3:
-				if (bank==0) {
-					switch (spritebase[offs+2]&0xc000) {
-					case 0xc000: pmask=1; break;
-					case 0x8000: pmask=8; break;
-					case 0x4000: pmask=32; break;
-					case 0x0000: pmask=128; break;
-					}
-				} else {
-					if (spritebase[offs+2]&0x8000) pmask=64; /* Check */
-					else pmask=64;
-				}
-				break;
-			}
+			if (bank == 0)
+				pmask = bank0_pmask_lut[word_x >> 14];
+			else
+				pmask = bank1_pmask;
 
 			while (multi >= 0)
 			{
-				deco16_pdrawgfx(bitmap,Machine->gfx[gfxbank],
-						sprite - multi * inc,
-						colour,
-						fx,fy,
-						x,y + mult * multi,
-						&Machine->visible_area,trans,0,pmask,1<<bank,1);
+				int sy = y + mult * multi;
+				if (sy <= vis->max_y && sy + 15 >= vis->min_y)
+				{
+					deco16_pdrawgfx(bitmap, gfx,
+							sprite - multi * inc,
+							colour,
+							fx, fy,
+							x, sy,
+							vis, trans, 0, pmask, spr_mask, 1);
+				}
 
 				multi--;
 			}
@@ -176,7 +160,8 @@ VIDEO_UPDATE( dassault )
 	/* Draw playfields/update priority bitmap */
 	deco16_clear_sprite_priority_bitmap();
 	fillbitmap(priority_bitmap,0,&Machine->visible_area);
-	fillbitmap(bitmap,Machine->pens[3072],&Machine->visible_area);
+	if (!(deco16_pf34_control[5] & 0x8000))
+		fillbitmap(bitmap,Machine->pens[3072],&Machine->visible_area);
 	deco16_tilemap_4_draw(bitmap,cliprect,TILEMAP_IGNORE_TRANSPARENCY,0);
 
 	/* The middle playfields can be swapped priority-wise */

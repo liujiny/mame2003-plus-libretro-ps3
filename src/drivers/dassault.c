@@ -127,6 +127,9 @@ VIDEO_START( dassault );
 VIDEO_UPDATE( dassault );
 
 static data16_t *dassault_ram,*shared_ram,*dassault_ram2;
+static data16_t dassault_irq_latch[2];
+static const data16_t *dassault_main_rom16;
+static const data16_t *dassault_sub_rom16;
 
 /**********************************************************************************/
 
@@ -178,7 +181,7 @@ static READ16_HANDLER( dassault_irq_r )
 		case 0: cpu_set_irq_line(0, 5, CLEAR_LINE); break;
 		case 1: cpu_set_irq_line(1, 6, CLEAR_LINE); break;
 	}
-	return shared_ram[(0xffc/2)+offset]; /* The values probably don't matter */
+	return dassault_irq_latch[offset & 1]; /* The values probably don't matter */
 }
 
 static WRITE16_HANDLER( dassault_irq_w )
@@ -188,17 +191,14 @@ static WRITE16_HANDLER( dassault_irq_w )
 		case 1: cpu_set_irq_line(1, 6, ASSERT_LINE); break;
 	}
 
-	COMBINE_DATA(&shared_ram[(0xffc/2)+offset]); /* The values probably don't matter */
+	COMBINE_DATA(&dassault_irq_latch[offset & 1]); /* The values probably don't matter */
 }
 
-static WRITE16_HANDLER( shared_ram_w )
+static MACHINE_INIT( dassault )
 {
-	COMBINE_DATA(&shared_ram[offset]);
-}
-
-static READ16_HANDLER( shared_ram_r )
-{
-	return shared_ram[offset];
+	cpu_setbank(1, shared_ram);
+	dassault_irq_latch[0] = 0;
+	dassault_irq_latch[1] = 0;
 }
 
 /**********************************************************************************/
@@ -214,7 +214,7 @@ static MEMORY_READ16_START( dassault_readmem )
 	{ 0x3f8000, 0x3fbfff, MRA16_RAM }, /* Main ram */
 	{ 0x3fc000, 0x3fcfff, MRA16_RAM }, /* Spriteram (2nd) */
 	{ 0x3feffc, 0x3fefff, dassault_irq_r },
-	{ 0x3fe000, 0x3fefff, shared_ram_r }, /* Shared ram */
+	{ 0x3fe000, 0x3feffb, MRA16_RAM }, /* Shared ram */
 MEMORY_END
 
 static MEMORY_WRITE16_START( dassault_writemem )
@@ -239,7 +239,7 @@ static MEMORY_WRITE16_START( dassault_writemem )
 	{ 0x3f8000, 0x3fbfff, MWA16_RAM, &dassault_ram },
 	{ 0x3fc000, 0x3fcfff, MWA16_RAM, &spriteram16_2, &spriteram_2_size },
 	{ 0x3feffc, 0x3fefff, dassault_irq_w },
-	{ 0x3fe000, 0x3fefff, shared_ram_w, &shared_ram },
+	{ 0x3fe000, 0x3feffb, MWA16_RAM, &shared_ram },
 MEMORY_END
 
 static MEMORY_READ16_START( dassault_sub_readmem )
@@ -248,7 +248,7 @@ static MEMORY_READ16_START( dassault_sub_readmem )
 	{ 0x3f8000, 0x3fbfff, MRA16_RAM }, /* Sub cpu ram */
 	{ 0x3fc000, 0x3fcfff, MRA16_RAM }, /* Sprite ram */
 	{ 0x3feffc, 0x3fefff, dassault_irq_r },
-	{ 0x3fe000, 0x3fefff, shared_ram_r },
+	{ 0x3fe000, 0x3feffb, MRA16_BANK1 },
 MEMORY_END
 
 static MEMORY_WRITE16_START( dassault_sub_writemem )
@@ -258,7 +258,7 @@ static MEMORY_WRITE16_START( dassault_sub_writemem )
 	{ 0x3f8000, 0x3fbfff, MWA16_RAM, &dassault_ram2 },
 	{ 0x3fc000, 0x3fcfff, MWA16_RAM, &spriteram16, &spriteram_size },
 	{ 0x3feffc, 0x3fefff, dassault_irq_w },
-	{ 0x3fe000, 0x3fefff, shared_ram_w },
+	{ 0x3fe000, 0x3feffb, MWA16_BANK1 },
 MEMORY_END
 
 /******************************************************************************/
@@ -621,6 +621,7 @@ static MACHINE_DRIVER_START( dassault )
 	MDRV_FRAMES_PER_SECOND(60)
 	MDRV_VBLANK_DURATION(529)
 	MDRV_INTERLEAVE(140) /* 140 CPU slices per frame */
+	MDRV_MACHINE_INIT(dassault)
 
 	/* video hardware */
 	MDRV_VIDEO_ATTRIBUTES(VIDEO_TYPE_RASTER | VIDEO_RGB_DIRECT | VIDEO_NEEDS_6BITS_PER_GUN | VIDEO_BUFFERS_SPRITERAM)
@@ -823,10 +824,52 @@ static READ16_HANDLER( dassault_main_skip )
 
 static READ16_HANDLER( thndzone_main_skip )
 {
-	int ret=dassault_ram[0];
+	int ret = dassault_ram[0];
+	if (ret & 0x8000)
+	{
+		offs_t pc = activecpu_get_pc();
+		if (pc < 0x80000 && dassault_main_rom16[pc >> 1] == 0x66f6)
+			cpu_spinuntil_int();
+	}
 
-	if (activecpu_get_pc()==0x114c && ret&0x8000)
-		cpu_spinuntil_int();
+	return ret;
+}
+
+static READ16_HANDLER( thndzone_main_irq5_skip )
+{
+	int ret = dassault_ram[0x9e / 2];
+	if (ret & 0x0080)
+	{
+		offs_t pc = activecpu_get_pc();
+		if (pc < 0x80000 && dassault_main_rom16[pc >> 1] == 0x66f6)
+			cpu_spinuntil_int();
+	}
+
+	return ret;
+}
+
+static READ16_HANDLER( thndzone_sub_vbl_skip )
+{
+	int ret = dassault_ram2[0x2080 / 2];
+	if (ret & 0x8000)
+	{
+		offs_t pc = activecpu_get_pc();
+		if (pc < 0x80000 && dassault_sub_rom16[pc >> 1] == 0x66f6)
+			cpu_spinuntil_int();
+	}
+
+	return ret;
+}
+
+static READ16_HANDLER( thndzone_sub_irq6_skip )
+{
+	int ret = dassault_ram2[0x20de / 2];
+	if (ret & 0x8000)
+	{
+		offs_t pc = activecpu_get_pc();
+		if (pc < 0x80000 && dassault_sub_rom16[pc >> 1] == 0x66f6)
+			cpu_spinuntil_int();
+	}
 
 	return ret;
 }
@@ -867,8 +910,13 @@ static void init_thndzone(void)
 
 	free(tmp);
 
-	/* Save time waiting on vblank bit */
+	/* Save time waiting on vblank and CPU-CPU handshake IRQ flags */
+	dassault_main_rom16 = (const data16_t *)memory_region(REGION_CPU1);
+	dassault_sub_rom16  = (const data16_t *)memory_region(REGION_CPU2);
 	install_mem_read16_handler(0, 0x3f8000, 0x3f8001, thndzone_main_skip);
+	install_mem_read16_handler(0, 0x3f809e, 0x3f809f, thndzone_main_irq5_skip);
+	install_mem_read16_handler(1, 0x3fa080, 0x3fa081, thndzone_sub_vbl_skip);
+	install_mem_read16_handler(1, 0x3fa0de, 0x3fa0df, thndzone_sub_irq6_skip);
 }
 
 /**********************************************************************************/
