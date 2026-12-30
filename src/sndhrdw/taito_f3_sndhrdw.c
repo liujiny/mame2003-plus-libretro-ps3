@@ -14,6 +14,8 @@ extern data32_t *f3_shared_ram;
 static int timer_mode,m68681_imr;
 
 static int es_tmp=1;
+static unsigned int f3_max_sound_banks=0;
+static UINT8 *f3_snd_mem=NULL;
 
 #define M68000_CLOCK	16000000
 #define M68681_CLOCK	2000000 /* Actually X1, not the main clock */
@@ -38,23 +40,12 @@ WRITE16_HANDLER(f3_68000_share_w)
 
 WRITE16_HANDLER( f3_es5505_bank_w )
 {
-	unsigned int max_banks_this_game=(memory_region_length(REGION_SOUND1)/0x200000)-1;
-
-#if 0
-{
-	static char count[10];
-	char t[32];
-	count[data&7]++;
-	sprintf(t,"%d %d %d %d %d %d %d %d",count[0],count[1],count[2],count[3],count[4],count[5],count[6],count[7]);
-	usrintf_showmessage(t);
-}
-#endif
+	unsigned int bank = data & 0x7;
 
 	/* If game is using a out of range (empty) bank - just set it to the last empty bank */
-	if ((data&0x7)>max_banks_this_game)
-		ES5506_voice_bank_0_w(offset,max_banks_this_game<<20);
-	else
-		ES5506_voice_bank_0_w(offset,(data&0x7)<<20);
+	if (bank > f3_max_sound_banks)
+		bank = f3_max_sound_banks;
+	ES5506_voice_bank_0_w(offset, bank << 20);
 }
 
 WRITE16_HANDLER( f3_volume_w )
@@ -88,6 +79,9 @@ static void timer_callback(int param)
 
 void f3_68681_reset(void)
 {
+	unsigned int snd_len = memory_region_length(REGION_SOUND1);
+	f3_max_sound_banks = (snd_len >= 0x200000) ? ((snd_len / 0x200000) - 1) : 0;
+	f3_snd_mem = (UINT8 *)memory_region(REGION_SOUND1);
 	es5510_dram = NULL;
 	timer_68681 = timer_alloc(timer_callback);
 }
@@ -117,39 +111,20 @@ WRITE16_HANDLER(f3_68681_w)
 	switch (offset) {
 		case 0x04: /* ACR */
 			switch ((data>>4)&7) {
-				case 0:
-					log_cb(RETRO_LOG_DEBUG, LOGPRE "Counter:  Unimplemented external IP2\n");
-					break;
-				case 1:
-					log_cb(RETRO_LOG_DEBUG, LOGPRE "Counter:  Unimplemented TxCA - 1X clock of channel A\n");
-					break;
-				case 2:
-					log_cb(RETRO_LOG_DEBUG, LOGPRE "Counter:  Unimplemented TxCB - 1X clock of channel B\n");
-					break;
 				case 3:
-					log_cb(RETRO_LOG_DEBUG, LOGPRE "Counter:  X1/Clk - divided by 16, counter is %04x, so interrupt every %d cycles\n",counter,(M68000_CLOCK/M68681_CLOCK)*counter*16);
 					timer_mode=TIMER_SINGLESHOT;
 					timer_adjust(timer_68681, TIME_IN_CYCLES((M68000_CLOCK/M68681_CLOCK)*counter*16,1), 0, 0);
 					break;
-				case 4:
-					log_cb(RETRO_LOG_DEBUG, LOGPRE "Timer:  Unimplemented external IP2\n");
-					break;
-				case 5:
-					log_cb(RETRO_LOG_DEBUG, LOGPRE "Timer:  Unimplemented external IP2/16\n");
-					break;
 				case 6:
-					log_cb(RETRO_LOG_DEBUG, LOGPRE "Timer:  X1/Clk, counter is %04x, so interrupt every %d cycles\n",counter,(M68000_CLOCK/M68681_CLOCK)*counter);
 					timer_mode=TIMER_PULSE;
 					timer_adjust(timer_68681, TIME_IN_CYCLES((M68000_CLOCK/M68681_CLOCK)*counter,1), 0, TIME_IN_CYCLES((M68000_CLOCK/M68681_CLOCK)*counter,1));
 					break;
-				case 7:
-					log_cb(RETRO_LOG_DEBUG, LOGPRE "Timer:  Unimplemented X1/Clk - divided by 16\n");
+				default:
 					break;
 			}
 			break;
 
 		case 0x05: /* IMR */
-			log_cb(RETRO_LOG_DEBUG, LOGPRE "68681:  %02x %02x\n",offset,data&0xff);
 			m68681_imr=data&0xff;
 			break;
 
@@ -167,7 +142,6 @@ WRITE16_HANDLER(f3_68681_w)
 			vector_reg=data&0xff;
 			break;
 		default:
-			log_cb(RETRO_LOG_DEBUG, LOGPRE "68681:  %02x %02x\n",offset,data&0xff);
 			break;
 	}
 }
@@ -198,11 +172,6 @@ READ16_HANDLER(es5510_dsp_r)
 
 WRITE16_HANDLER(es5510_dsp_w)
 {
-	UINT8 *snd_mem = (UINT8 *)memory_region(REGION_SOUND1);
-
-	if (offset>4 && offset!=0x80  && offset!=0xa0  && offset!=0xc0  && offset!=0xe0)
-		log_cb(RETRO_LOG_DEBUG, LOGPRE "%06x: DSP write offset %04x %04x\n",activecpu_get_pc(),offset,data);
-
 	COMBINE_DATA(&es5510_dsp_ram[offset]);
 
 	switch (offset) {
@@ -212,8 +181,6 @@ WRITE16_HANDLER(es5510_dsp_w)
 		case 0x03: break;
 
 		case 0x80: /* Read select - GPR + INSTR */
-			log_cb(RETRO_LOG_DEBUG, LOGPRE "ES5510:  Read GPR/INSTR %06x (%06x)\n",data,es5510_gpr[data]);
-
 			/* Check if a GPR is selected */
 			if (data<0xc0) {
 				es_tmp=0;
@@ -222,17 +189,12 @@ WRITE16_HANDLER(es5510_dsp_w)
 			break;
 
 		case 0xa0: /* Write select - GPR */
-			log_cb(RETRO_LOG_DEBUG, LOGPRE "ES5510:  Write GPR %06x %06x (0x%04x:=0x%06x\n",data,es5510_gpr_latch,data,snd_mem[es5510_gpr_latch>>8]);
-			if (data<0xc0)
-				es5510_gpr[data]=snd_mem[es5510_gpr_latch>>8];
+			if (data<0xc0 && f3_snd_mem)
+				es5510_gpr[data]=f3_snd_mem[es5510_gpr_latch>>8];
 			break;
 
 		case 0xc0: /* Write select - INSTR */
-			log_cb(RETRO_LOG_DEBUG, LOGPRE "ES5510:  Write INSTR %06x %06x\n",data,es5510_gpr_latch);
-			break;
-
 		case 0xe0: /* Write select - GPR + INSTR */
-			log_cb(RETRO_LOG_DEBUG, LOGPRE "ES5510:  Write GPR/INSTR %06x %06x\n",data,es5510_gpr_latch);
 			break;
 	}
 }
