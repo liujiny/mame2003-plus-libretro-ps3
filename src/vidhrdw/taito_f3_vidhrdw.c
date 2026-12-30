@@ -328,11 +328,13 @@ static int f3_alpha_level_3bs=127;
 static int f3_alpha_level_3bd=127;
 
 static void init_alpha_blend_func(void);
+static void f3_palette_postload(void);
 
 static int width_mask=0x1ff;
 static int twidth_mask=0x1f,twidth_mask_bit=5;
 static UINT8 *tile_opaque_sp;
 static UINT8 *tile_opaque_pf;
+static int f3_inv16[512];
 
 
 /******************************************************************************/
@@ -702,6 +704,7 @@ VIDEO_START( f3 )
 
 	state_save_register_UINT32("f3", 0, "vcontrol0", f3_control_0, 8);
 	state_save_register_UINT32("f3", 0, "vcontrol1", f3_control_1, 8);
+	state_save_register_func_postload(f3_palette_postload);
 
 	/* Why?!??  These games have different offsets for the two middle playfields only */
 	if (f3_game==LANDMAKR || f3_game==EACTION2 || f3_game==DARIUSG || f3_game==GEKIRIDO || f3_game==RECALH)
@@ -721,6 +724,12 @@ VIDEO_START( f3 )
 
 	init_alpha_blend_func();
 	last_flipscreen = -1;
+	{
+		int s;
+		f3_inv16[0] = 0;
+		for (s = 1; s < 512; s++)
+			f3_inv16[s] = (16 << 16) / s;
+	}
 
 	{
 		const struct GfxElement *sprite_gfx = Machine->gfx[2];
@@ -797,7 +806,9 @@ VIDEO_START( f3 )
 
 WRITE32_HANDLER( f3_pf_data_w )
 {
+	data32_t old = f3_pf_data[offset];
 	COMBINE_DATA(&f3_pf_data[offset]);
+	if (f3_pf_data[offset] == old) return;
 
 	if (f3_game_config->extend) {
 		if (offset<0x800) tilemap_mark_tile_dirty(pf1_tilemap,offset-0x0000);
@@ -838,14 +849,18 @@ WRITE32_HANDLER( f3_videoram_w )
 
 WRITE32_HANDLER( f3_vram_w )
 {
+	data32_t old = f3_vram[offset];
 	COMBINE_DATA(&f3_vram[offset]);
+	if (f3_vram[offset] == old) return;
 	vram_dirty[offset/8]=1;
 	vram_changed=1;
 }
 
 WRITE32_HANDLER( f3_pivot_w )
 {
+	data32_t old = f3_pivot_ram[offset];
 	COMBINE_DATA(&f3_pivot_ram[offset]);
+	if (f3_pivot_ram[offset] == old) return;
 	pivot_dirty[offset/8]=1;
 	pivot_changed=1;
 }
@@ -882,53 +897,70 @@ WRITE32_HANDLER( f3_lineram_w )
 
 }
 
-WRITE32_HANDLER( f3_palette_24bit_w )
+static INLINE void f3_apply_palette_entry(int offset)
 {
-	int r,g,b;
-
-	COMBINE_DATA(&paletteram32[offset]);
+	int r, g, b;
+	data32_t entry = paletteram32[offset];
 
 	/* 12 bit palette games - there has to be a palette select bit somewhere */
 	if (f3_game==SPCINVDX || f3_game==RIDINGF || f3_game==ARABIANM || f3_game==RINGRAGE) {
-		b = 15 * ((paletteram32[offset] >> 4) & 0xf);
-		g = 15 * ((paletteram32[offset] >> 8) & 0xf);
-		r = 15 * ((paletteram32[offset] >> 12) & 0xf);
+		b = 15 * ((entry >> 4) & 0xf);
+		g = 15 * ((entry >> 8) & 0xf);
+		r = 15 * ((entry >> 12) & 0xf);
 	}
 
 	/* This is weird - why are only the sprites and VRAM palettes 21 bit? */
 	else if (f3_game==CLEOPATR) {
 		if (offset<0x100 || offset>0x1000) {
-		 	r = ((paletteram32[offset] >>16) & 0x7f)<<1;
-			g = ((paletteram32[offset] >> 8) & 0x7f)<<1;
-			b = ((paletteram32[offset] >> 0) & 0x7f)<<1;
+			r = ((entry >> 16) & 0x7f) << 1;
+			g = ((entry >>  8) & 0x7f) << 1;
+			b = ((entry >>  0) & 0x7f) << 1;
 		} else {
-		 	r = (paletteram32[offset] >>16) & 0xff;
-			g = (paletteram32[offset] >> 8) & 0xff;
-			b = (paletteram32[offset] >> 0) & 0xff;
+			r = (entry >> 16) & 0xff;
+			g = (entry >>  8) & 0xff;
+			b = (entry >>  0) & 0xff;
 		}
 	}
 
 	/* Another weird one */
 	else if (f3_game==TWINQIX || f3_game==RECALH) {
 		if (offset>0x1c00) {
-		 	r = ((paletteram32[offset] >>16) & 0x7f)<<1;
-			g = ((paletteram32[offset] >> 8) & 0x7f)<<1;
-			b = ((paletteram32[offset] >> 0) & 0x7f)<<1;
+			r = ((entry >> 16) & 0x7f) << 1;
+			g = ((entry >>  8) & 0x7f) << 1;
+			b = ((entry >>  0) & 0x7f) << 1;
 		} else {
-		 	r = (paletteram32[offset] >>16) & 0xff;
-			g = (paletteram32[offset] >> 8) & 0xff;
-			b = (paletteram32[offset] >> 0) & 0xff;
+			r = (entry >> 16) & 0xff;
+			g = (entry >>  8) & 0xff;
+			b = (entry >>  0) & 0xff;
 		}
 	}
 
 	/* All other games - standard 24 bit palette */
 	else {
-	 	r = (paletteram32[offset] >>16) & 0xff;
-		g = (paletteram32[offset] >> 8) & 0xff;
-		b = (paletteram32[offset] >> 0) & 0xff;
+		r = (entry >> 16) & 0xff;
+		g = (entry >>  8) & 0xff;
+		b = (entry >>  0) & 0xff;
 	}
 
-	palette_set_color(offset,r,g,b);
+	palette_set_color(offset, r, g, b);
+}
+
+static void f3_palette_postload(void)
+{
+	int i;
+	int total = Machine->drv->total_colors;
+	if (paletteram32)
+	{
+		for (i = 0; i < total; i++)
+			f3_apply_palette_entry(i);
+	}
+	last_flipscreen = -1;
+}
+
+WRITE32_HANDLER( f3_palette_24bit_w )
+{
+	COMBINE_DATA(&paletteram32[offset]);
+	f3_apply_palette_entry(offset);
 }
 
 /******************************************************************************/
@@ -941,8 +973,6 @@ static int deb_loop=0;
 static int deb_alpha_cnt=0;
 #endif	/*DEBUG_F3*/
 
-static UINT8 add_sat[256][256];
-
 static const UINT8 *alpha_s_1_1;
 static const UINT8 *alpha_s_1_2;
 static const UINT8 *alpha_s_1_4;
@@ -951,6 +981,7 @@ static const UINT8 *alpha_s_1_6;
 static const UINT8 *alpha_s_1_8;
 static const UINT8 *alpha_s_1_9;
 static const UINT8 *alpha_s_1_a;
+static const UINT8 *alpha_s_1_lut[16];
 
 static const UINT8 *alpha_s_2a_0;
 static const UINT8 *alpha_s_2a_4;
@@ -968,9 +999,6 @@ static const UINT8 *alpha_s_3b_0;
 static const UINT8 *alpha_s_3b_1;
 static const UINT8 *alpha_s_3b_2;
 
-static UINT32 dval;
-static UINT8 pval;
-static UINT8 tval;
 static UINT8 pdest_2a = 0x10;
 static UINT8 pdest_2b = 0x20;
 static int tr_2a = 0;
@@ -980,9 +1008,8 @@ static UINT8 pdest_3b = 0x80;
 static int tr_3a = 0;
 static int tr_3b = 1;
 
-static int (*dpix_n[8][16])(UINT32 s_pix);
-static int (**dpix_lp[4])(UINT32 s_pix);
-static int (**dpix_sp[9])(UINT32 s_pix);
+static UINT8 dpix_lp_mode[4];
+static UINT8 dpix_sp_mode[9];
 
 /*============================================================================*/
 
@@ -1010,6 +1037,15 @@ static INLINE void f3_alpha_set_level(void)
 /*	SET_ALPHA_LEVEL(alpha_s_1_a, f3_alpha_level_3bd*f3_alpha_level_2bd/255)*/
 	SET_ALPHA_LEVEL(alpha_s_1_a, f3_alpha_level_3bd*(255-f3_alpha_level_2bs)/255)
 
+	alpha_s_1_lut[0x1] = alpha_s_1_1;
+	alpha_s_1_lut[0x2] = alpha_s_1_2;
+	alpha_s_1_lut[0x4] = alpha_s_1_4;
+	alpha_s_1_lut[0x5] = alpha_s_1_5;
+	alpha_s_1_lut[0x6] = alpha_s_1_6;
+	alpha_s_1_lut[0x8] = alpha_s_1_8;
+	alpha_s_1_lut[0x9] = alpha_s_1_9;
+	alpha_s_1_lut[0xa] = alpha_s_1_a;
+
 	SET_ALPHA_LEVEL(alpha_s_2a_0, f3_alpha_level_2as)
 	SET_ALPHA_LEVEL(alpha_s_2a_4, f3_alpha_level_2as*f3_alpha_level_3ad/255)
 	SET_ALPHA_LEVEL(alpha_s_2a_8, f3_alpha_level_2as*f3_alpha_level_3bd/255)
@@ -1030,421 +1066,163 @@ static INLINE void f3_alpha_set_level(void)
 
 /*============================================================================*/
 
-#ifdef MSB_FIRST
-#define COLOR1 3
-#define COLOR2 2
-#define COLOR3 1
-#else
-#define COLOR1 0
-#define COLOR2 1
-#define COLOR3 2
-#endif
-
-static INLINE void f3_alpha_blend32_s( const UINT8 *alphas, UINT32 s )
+static INLINE UINT32 f3_blend32_s(const UINT8 *alphas, UINT32 s)
 {
 	UINT32 c0 = alphas[s & 0xff];
 	UINT32 c1 = alphas[(s >> 8) & 0xff];
 	UINT32 c2 = alphas[(s >> 16) & 0xff];
-	dval = (dval & 0xff000000U) | (c2 << 16) | (c1 << 8) | c0;
+	return (c2 << 16) | (c1 << 8) | c0;
 }
 
-static INLINE void f3_alpha_blend32_d( const UINT8 *alphas, UINT32 s )
+static INLINE UINT32 f3_blend32_d(const UINT8 *alphas, UINT32 s, UINT32 d)
 {
-	UINT32 d = dval;
-	UINT32 c0 = add_sat[d & 0xff][alphas[s & 0xff]];
-	UINT32 c1 = add_sat[(d >> 8) & 0xff][alphas[(s >> 8) & 0xff]];
-	UINT32 c2 = add_sat[(d >> 16) & 0xff][alphas[(s >> 16) & 0xff]];
-	dval = (d & 0xff000000U) | (c2 << 16) | (c1 << 8) | c0;
+	UINT32 lo = (d & 0x00ff00ffU) + alphas[s & 0xff] + ((UINT32)alphas[(s >> 16) & 0xff] << 16);
+	UINT32 hi = ((d >> 8) & 0x00ffU) + alphas[(s >> 8) & 0xff];
+	UINT32 ov = lo & 0x01000100U;
+	lo |= ov - (ov >> 8);
+	hi |= (UINT32)(-(INT32)(hi >> 8));
+	return (lo & 0x00ff00ffU) | ((hi & 0x00ffU) << 8);
 }
 
-/*============================================================================*/
-
-static INLINE void f3_alpha_blend_1_1( UINT32 s ){f3_alpha_blend32_d(alpha_s_1_1,s);}
-static INLINE void f3_alpha_blend_1_2( UINT32 s ){f3_alpha_blend32_d(alpha_s_1_2,s);}
-static INLINE void f3_alpha_blend_1_4( UINT32 s ){f3_alpha_blend32_d(alpha_s_1_4,s);}
-static INLINE void f3_alpha_blend_1_5( UINT32 s ){f3_alpha_blend32_d(alpha_s_1_5,s);}
-static INLINE void f3_alpha_blend_1_6( UINT32 s ){f3_alpha_blend32_d(alpha_s_1_6,s);}
-static INLINE void f3_alpha_blend_1_8( UINT32 s ){f3_alpha_blend32_d(alpha_s_1_8,s);}
-static INLINE void f3_alpha_blend_1_9( UINT32 s ){f3_alpha_blend32_d(alpha_s_1_9,s);}
-static INLINE void f3_alpha_blend_1_a( UINT32 s ){f3_alpha_blend32_d(alpha_s_1_a,s);}
-
-static INLINE void f3_alpha_blend_2a_0( UINT32 s ){f3_alpha_blend32_s(alpha_s_2a_0,s);}
-static INLINE void f3_alpha_blend_2a_4( UINT32 s ){f3_alpha_blend32_d(alpha_s_2a_4,s);}
-static INLINE void f3_alpha_blend_2a_8( UINT32 s ){f3_alpha_blend32_d(alpha_s_2a_8,s);}
-
-static INLINE void f3_alpha_blend_2b_0( UINT32 s ){f3_alpha_blend32_s(alpha_s_2b_0,s);}
-static INLINE void f3_alpha_blend_2b_4( UINT32 s ){f3_alpha_blend32_d(alpha_s_2b_4,s);}
-static INLINE void f3_alpha_blend_2b_8( UINT32 s ){f3_alpha_blend32_d(alpha_s_2b_8,s);}
-
-static INLINE void f3_alpha_blend_3a_0( UINT32 s ){f3_alpha_blend32_s(alpha_s_3a_0,s);}
-static INLINE void f3_alpha_blend_3a_1( UINT32 s ){f3_alpha_blend32_d(alpha_s_3a_1,s);}
-static INLINE void f3_alpha_blend_3a_2( UINT32 s ){f3_alpha_blend32_d(alpha_s_3a_2,s);}
-
-static INLINE void f3_alpha_blend_3b_0( UINT32 s ){f3_alpha_blend32_s(alpha_s_3b_0,s);}
-static INLINE void f3_alpha_blend_3b_1( UINT32 s ){f3_alpha_blend32_d(alpha_s_3b_1,s);}
-static INLINE void f3_alpha_blend_3b_2( UINT32 s ){f3_alpha_blend32_d(alpha_s_3b_2,s);}
-
-/*============================================================================*/
-
-static int dpix_1_noalpha(UINT32 s_pix) {dval = s_pix; return 1;}
-static int dpix_ret1(UINT32 s_pix) {return 1;}
-static int dpix_ret0(UINT32 s_pix) {return 0;}
-static int dpix_1_1(UINT32 s_pix) {if(s_pix) f3_alpha_blend_1_1(s_pix); return 1;}
-static int dpix_1_2(UINT32 s_pix) {if(s_pix) f3_alpha_blend_1_2(s_pix); return 1;}
-static int dpix_1_4(UINT32 s_pix) {if(s_pix) f3_alpha_blend_1_4(s_pix); return 1;}
-static int dpix_1_5(UINT32 s_pix) {if(s_pix) f3_alpha_blend_1_5(s_pix); return 1;}
-static int dpix_1_6(UINT32 s_pix) {if(s_pix) f3_alpha_blend_1_6(s_pix); return 1;}
-static int dpix_1_8(UINT32 s_pix) {if(s_pix) f3_alpha_blend_1_8(s_pix); return 1;}
-static int dpix_1_9(UINT32 s_pix) {if(s_pix) f3_alpha_blend_1_9(s_pix); return 1;}
-static int dpix_1_a(UINT32 s_pix) {if(s_pix) f3_alpha_blend_1_a(s_pix); return 1;}
-
-static int dpix_2a_0(UINT32 s_pix)
+static INLINE UINT32 f3_blend32_sd(const UINT8 *als, UINT32 fg, const UINT8 *ald, UINT32 bg)
 {
-	if(s_pix) f3_alpha_blend_2a_0(s_pix);
-	else	  dval = 0;
-	if(pdest_2a) {pval |= pdest_2a;return 0;}
-	return 1;
-}
-static int dpix_2a_4(UINT32 s_pix)
-{
-	if(s_pix) f3_alpha_blend_2a_4(s_pix);
-	if(pdest_2a) {pval |= pdest_2a;return 0;}
-	return 1;
-}
-static int dpix_2a_8(UINT32 s_pix)
-{
-	if(s_pix) f3_alpha_blend_2a_8(s_pix);
-	if(pdest_2a) {pval |= pdest_2a;return 0;}
-	return 1;
+	UINT32 lo = ((UINT32)als[fg & 0xff] + (UINT32)ald[bg & 0xff])
+	          | (((UINT32)als[(fg >> 16) & 0xff] + (UINT32)ald[(bg >> 16) & 0xff]) << 16);
+	UINT32 hi = (UINT32)als[(fg >> 8) & 0xff] + (UINT32)ald[(bg >> 8) & 0xff];
+	UINT32 ov = lo & 0x01000100U;
+	lo |= ov - (ov >> 8);
+	hi |= (UINT32)(-(INT32)(hi >> 8));
+	return (lo & 0x00ff00ffU) | ((hi & 0x00ffU) << 8);
 }
 
-static int dpix_3a_0(UINT32 s_pix)
+#if defined(__GNUC__)
+__attribute__((noinline))
+#endif
+static int f3_dpix_apply_cold(UINT8 mode, UINT32 s_pix, UINT8 tr2, UINT8 *pp, UINT32 *pd)
 {
-	if(s_pix) f3_alpha_blend_3a_0(s_pix);
-	else	  dval = 0;
-	if(pdest_3a) {pval |= pdest_3a;return 0;}
-	return 1;
-}
-static int dpix_3a_1(UINT32 s_pix)
-{
-	if(s_pix) f3_alpha_blend_3a_1(s_pix);
-	if(pdest_3a) {pval |= pdest_3a;return 0;}
-	return 1;
-}
-static int dpix_3a_2(UINT32 s_pix)
-{
-	if(s_pix) f3_alpha_blend_3a_2(s_pix);
-	if(pdest_3a) {pval |= pdest_3a;return 0;}
-	return 1;
-}
+	UINT8 p = *pp;
+	UINT8 p4 = p >> 4;
+	const UINT8 *al;
+	UINT8 pdest;
 
-static int dpix_2b_0(UINT32 s_pix)
-{
-	if(s_pix) f3_alpha_blend_2b_0(s_pix);
-	else	  dval = 0;
-	if(pdest_2b) {pval |= pdest_2b;return 0;}
-	return 1;
-}
-static int dpix_2b_4(UINT32 s_pix)
-{
-	if(s_pix) f3_alpha_blend_2b_4(s_pix);
-	if(pdest_2b) {pval |= pdest_2b;return 0;}
-	return 1;
-}
-static int dpix_2b_8(UINT32 s_pix)
-{
-	if(s_pix) f3_alpha_blend_2b_8(s_pix);
-	if(pdest_2b) {pval |= pdest_2b;return 0;}
-	return 1;
-}
-
-static int dpix_3b_0(UINT32 s_pix)
-{
-	if(s_pix) f3_alpha_blend_3b_0(s_pix);
-	else	  dval = 0;
-	if(pdest_3b) {pval |= pdest_3b;return 0;}
-	return 1;
-}
-static int dpix_3b_1(UINT32 s_pix)
-{
-	if(s_pix) f3_alpha_blend_3b_1(s_pix);
-	if(pdest_3b) {pval |= pdest_3b;return 0;}
-	return 1;
-}
-static int dpix_3b_2(UINT32 s_pix)
-{
-	if(s_pix) f3_alpha_blend_3b_2(s_pix);
-	if(pdest_3b) {pval |= pdest_3b;return 0;}
-	return 1;
-}
-
-static int dpix_2_0(UINT32 s_pix)
-{
-	UINT8 tr2=tval&1;
-	if(s_pix)
+	if (mode == 6)
 	{
-		if(tr2==tr_2b)		{f3_alpha_blend_2b_0(s_pix);if(pdest_2b) pval |= pdest_2b;else return 1;}
-		else if(tr2==tr_2a)	{f3_alpha_blend_2a_0(s_pix);if(pdest_2a) pval |= pdest_2a;else return 1;}
+		if (tr2 == tr_2b) mode = 4;
+		else if (tr2 == tr_2a) mode = 2;
+		else return 0;
 	}
-	else
+	else if (mode == 7)
 	{
-		if(tr2==tr_2b)		{dval = 0;if(pdest_2b) pval |= pdest_2b;else return 1;}
-		else if(tr2==tr_2a)	{dval = 0;if(pdest_2a) pval |= pdest_2a;else return 1;}
+		if (tr2 == tr_3b) mode = 5;
+		else if (tr2 == tr_3a) mode = 3;
+		else return 0;
 	}
-	return 0;
-}
-static int dpix_2_4(UINT32 s_pix)
-{
-	UINT8 tr2=tval&1;
-	if(s_pix)
-	{
-		if(tr2==tr_2b)		{f3_alpha_blend_2b_4(s_pix);if(pdest_2b) pval |= pdest_2b;else return 1;}
-		else if(tr2==tr_2a)	{f3_alpha_blend_2a_4(s_pix);if(pdest_2a) pval |= pdest_2a;else return 1;}
-	}
-	else
-	{
-		if(tr2==tr_2b)		{if(pdest_2b) pval |= pdest_2b;else return 1;}
-		else if(tr2==tr_2a)	{if(pdest_2a) pval |= pdest_2a;else return 1;}
-	}
-	return 0;
-}
-static int dpix_2_8(UINT32 s_pix)
-{
-	UINT8 tr2=tval&1;
-	if(s_pix)
-	{
-		if(tr2==tr_2b)		{f3_alpha_blend_2b_8(s_pix);if(pdest_2b) pval |= pdest_2b;else return 1;}
-		else if(tr2==tr_2a)	{f3_alpha_blend_2a_8(s_pix);if(pdest_2a) pval |= pdest_2a;else return 1;}
-	}
-	else
-	{
-		if(tr2==tr_2b)		{if(pdest_2b) pval |= pdest_2b;else return 1;}
-		else if(tr2==tr_2a)	{if(pdest_2a) pval |= pdest_2a;else return 1;}
-	}
-	return 0;
-}
 
-static int dpix_3_0(UINT32 s_pix)
-{
-	UINT8 tr2=tval&1;
-	if(s_pix)
+	switch (mode)
 	{
-		if(tr2==tr_3b)		{f3_alpha_blend_3b_0(s_pix);if(pdest_3b) pval |= pdest_3b;else return 1;}
-		else if(tr2==tr_3a)	{f3_alpha_blend_3a_0(s_pix);if(pdest_3a) pval |= pdest_3a;else return 1;}
-	}
-	else
-	{
-		if(tr2==tr_3b)		{dval = 0;if(pdest_3b) pval |= pdest_3b;else return 1;}
-		else if(tr2==tr_3a)	{dval = 0;if(pdest_3a) pval |= pdest_3a;else return 1;}
-	}
-	return 0;
-}
-static int dpix_3_1(UINT32 s_pix)
-{
-	UINT8 tr2=tval&1;
-	if(s_pix)
-	{
-		if(tr2==tr_3b)		{f3_alpha_blend_3b_1(s_pix);if(pdest_3b) pval |= pdest_3b;else return 1;}
-		else if(tr2==tr_3a)	{f3_alpha_blend_3a_1(s_pix);if(pdest_3a) pval |= pdest_3a;else return 1;}
-	}
-	else
-	{
-		if(tr2==tr_3b)		{if(pdest_3b) pval |= pdest_3b;else return 1;}
-		else if(tr2==tr_3a)	{if(pdest_3a) pval |= pdest_3a;else return 1;}
-	}
-	return 0;
-}
-static int dpix_3_2(UINT32 s_pix)
-{
-	UINT8 tr2=tval&1;
-	if(s_pix)
-	{
-		if(tr2==tr_3b)		{f3_alpha_blend_3b_2(s_pix);if(pdest_3b) pval |= pdest_3b;else return 1;}
-		else if(tr2==tr_3a)	{f3_alpha_blend_3a_2(s_pix);if(pdest_3a) pval |= pdest_3a;else return 1;}
-	}
-	else
-	{
-		if(tr2==tr_3b)		{if(pdest_3b) pval |= pdest_3b;else return 1;}
-		else if(tr2==tr_3a)	{if(pdest_3a) pval |= pdest_3a;else return 1;}
-	}
-	return 0;
-}
+		case 2: /* 2a */
+			if (p4 == 0)
+			{
+				*pd = s_pix ? f3_blend32_s(alpha_s_2a_0, s_pix) : 0;
+				pdest = pdest_2a;
+			}
+			else if (p4 == 4)
+			{
+				if (s_pix) *pd = f3_blend32_d(alpha_s_2a_4, s_pix, *pd);
+				pdest = pdest_2a;
+			}
+			else if (p4 == 8)
+			{
+				if (s_pix) *pd = f3_blend32_d(alpha_s_2a_8, s_pix, *pd);
+				pdest = pdest_2a;
+			}
+			else return 0;
+			if (pdest) { *pp = (UINT8)(p | pdest); return 0; }
+			return 1;
 
-static INLINE void dpix_1_sprite(UINT32 s_pix)
-{
-	if(s_pix)
-	{
-		UINT8 p1 = pval&0xf0;
-		if     (p1==0x10)	f3_alpha_blend_1_1(s_pix);
-		else if(p1==0x20)	f3_alpha_blend_1_2(s_pix);
-		else if(p1==0x40)	f3_alpha_blend_1_4(s_pix);
-		else if(p1==0x50)	f3_alpha_blend_1_5(s_pix);
-		else if(p1==0x60)	f3_alpha_blend_1_6(s_pix);
-		else if(p1==0x80)	f3_alpha_blend_1_8(s_pix);
-		else if(p1==0x90)	f3_alpha_blend_1_9(s_pix);
-		else if(p1==0xa0)	f3_alpha_blend_1_a(s_pix);
-	}
-}
+		case 4: /* 2b */
+			if (p4 == 0)
+			{
+				*pd = s_pix ? f3_blend32_s(alpha_s_2b_0, s_pix) : 0;
+				pdest = pdest_2b;
+			}
+			else if (p4 == 4)
+			{
+				if (s_pix) *pd = f3_blend32_d(alpha_s_2b_4, s_pix, *pd);
+				pdest = pdest_2b;
+			}
+			else if (p4 == 8)
+			{
+				if (s_pix) *pd = f3_blend32_d(alpha_s_2b_8, s_pix, *pd);
+				pdest = pdest_2b;
+			}
+			else return 0;
+			if (pdest) { *pp = (UINT8)(p | pdest); return 0; }
+			return 1;
 
-static INLINE void dpix_bg(UINT32 bgcolor)
-{
-	UINT8 p1 = pval&0xf0;
-	if(!p1)			dval = bgcolor;
-	else if(p1==0x10)	f3_alpha_blend_1_1(bgcolor);
-	else if(p1==0x20)	f3_alpha_blend_1_2(bgcolor);
-	else if(p1==0x40)	f3_alpha_blend_1_4(bgcolor);
-	else if(p1==0x50)	f3_alpha_blend_1_5(bgcolor);
-	else if(p1==0x60)	f3_alpha_blend_1_6(bgcolor);
-	else if(p1==0x80)	f3_alpha_blend_1_8(bgcolor);
-	else if(p1==0x90)	f3_alpha_blend_1_9(bgcolor);
-	else if(p1==0xa0)	f3_alpha_blend_1_a(bgcolor);
+		case 3: /* 3a */
+			if (p4 == 0)
+			{
+				*pd = s_pix ? f3_blend32_s(alpha_s_3a_0, s_pix) : 0;
+				pdest = pdest_3a;
+			}
+			else if (p4 == 1)
+			{
+				if (s_pix) *pd = f3_blend32_d(alpha_s_3a_1, s_pix, *pd);
+				pdest = pdest_3a;
+			}
+			else if (p4 == 2)
+			{
+				if (s_pix) *pd = f3_blend32_d(alpha_s_3a_2, s_pix, *pd);
+				pdest = pdest_3a;
+			}
+			else return 0;
+			if (pdest) { *pp = (UINT8)(p | pdest); return 0; }
+			return 1;
+
+		case 5: /* 3b */
+			if (p4 == 0)
+			{
+				*pd = s_pix ? f3_blend32_s(alpha_s_3b_0, s_pix) : 0;
+				pdest = pdest_3b;
+			}
+			else if (p4 == 1)
+			{
+				if (s_pix) *pd = f3_blend32_d(alpha_s_3b_1, s_pix, *pd);
+				pdest = pdest_3b;
+			}
+			else if (p4 == 2)
+			{
+				if (s_pix) *pd = f3_blend32_d(alpha_s_3b_2, s_pix, *pd);
+				pdest = pdest_3b;
+			}
+			else return 0;
+			if (pdest) { *pp = (UINT8)(p | pdest); return 0; }
+			return 1;
+
+		case 1:
+			if (!p4) { *pd = s_pix; return 1; }
+			if (s_pix)
+			{
+				al = alpha_s_1_lut[p4];
+				if (al) *pd = f3_blend32_d(al, s_pix, *pd);
+			}
+			return 1;
+
+		default:
+			*pd = s_pix;
+			return 1;
+	}
 }
 
 /******************************************************************************/
 
 static void init_alpha_blend_func(void)
 {
-	int i,j;
-
-	dpix_n[0][0x0]=dpix_1_noalpha;
-	dpix_n[0][0x1]=dpix_1_noalpha;
-	dpix_n[0][0x2]=dpix_1_noalpha;
-	dpix_n[0][0x3]=dpix_1_noalpha;
-	dpix_n[0][0x4]=dpix_1_noalpha;
-	dpix_n[0][0x5]=dpix_1_noalpha;
-	dpix_n[0][0x6]=dpix_1_noalpha;
-	dpix_n[0][0x7]=dpix_1_noalpha;
-	dpix_n[0][0x8]=dpix_1_noalpha;
-	dpix_n[0][0x9]=dpix_1_noalpha;
-	dpix_n[0][0xa]=dpix_1_noalpha;
-	dpix_n[0][0xb]=dpix_1_noalpha;
-	dpix_n[0][0xc]=dpix_1_noalpha;
-	dpix_n[0][0xd]=dpix_1_noalpha;
-	dpix_n[0][0xe]=dpix_1_noalpha;
-	dpix_n[0][0xf]=dpix_1_noalpha;
-
-	dpix_n[1][0x0]=dpix_1_noalpha;
-	dpix_n[1][0x1]=dpix_1_1;
-	dpix_n[1][0x2]=dpix_1_2;
-	dpix_n[1][0x3]=dpix_ret1;
-	dpix_n[1][0x4]=dpix_1_4;
-	dpix_n[1][0x5]=dpix_1_5;
-	dpix_n[1][0x6]=dpix_1_6;
-	dpix_n[1][0x7]=dpix_ret1;
-	dpix_n[1][0x8]=dpix_1_8;
-	dpix_n[1][0x9]=dpix_1_9;
-	dpix_n[1][0xa]=dpix_1_a;
-	dpix_n[1][0xb]=dpix_ret1;
-	dpix_n[1][0xc]=dpix_ret1;
-	dpix_n[1][0xd]=dpix_ret1;
-	dpix_n[1][0xe]=dpix_ret1;
-	dpix_n[1][0xf]=dpix_ret1;
-
-	dpix_n[2][0x0]=dpix_2a_0;
-	dpix_n[2][0x1]=dpix_ret0;
-	dpix_n[2][0x2]=dpix_ret0;
-	dpix_n[2][0x3]=dpix_ret0;
-	dpix_n[2][0x4]=dpix_2a_4;
-	dpix_n[2][0x5]=dpix_ret0;
-	dpix_n[2][0x6]=dpix_ret0;
-	dpix_n[2][0x7]=dpix_ret0;
-	dpix_n[2][0x8]=dpix_2a_8;
-	dpix_n[2][0x9]=dpix_ret0;
-	dpix_n[2][0xa]=dpix_ret0;
-	dpix_n[2][0xb]=dpix_ret0;
-	dpix_n[2][0xc]=dpix_ret0;
-	dpix_n[2][0xd]=dpix_ret0;
-	dpix_n[2][0xe]=dpix_ret0;
-	dpix_n[2][0xf]=dpix_ret0;
-
-	dpix_n[3][0x0]=dpix_3a_0;
-	dpix_n[3][0x1]=dpix_3a_1;
-	dpix_n[3][0x2]=dpix_3a_2;
-	dpix_n[3][0x3]=dpix_ret0;
-	dpix_n[3][0x4]=dpix_ret0;
-	dpix_n[3][0x5]=dpix_ret0;
-	dpix_n[3][0x6]=dpix_ret0;
-	dpix_n[3][0x7]=dpix_ret0;
-	dpix_n[3][0x8]=dpix_ret0;
-	dpix_n[3][0x9]=dpix_ret0;
-	dpix_n[3][0xa]=dpix_ret0;
-	dpix_n[3][0xb]=dpix_ret0;
-	dpix_n[3][0xc]=dpix_ret0;
-	dpix_n[3][0xd]=dpix_ret0;
-	dpix_n[3][0xe]=dpix_ret0;
-	dpix_n[3][0xf]=dpix_ret0;
-
-	dpix_n[4][0x0]=dpix_2b_0;
-	dpix_n[4][0x1]=dpix_ret0;
-	dpix_n[4][0x2]=dpix_ret0;
-	dpix_n[4][0x3]=dpix_ret0;
-	dpix_n[4][0x4]=dpix_2b_4;
-	dpix_n[4][0x5]=dpix_ret0;
-	dpix_n[4][0x6]=dpix_ret0;
-	dpix_n[4][0x7]=dpix_ret0;
-	dpix_n[4][0x8]=dpix_2b_8;
-	dpix_n[4][0x9]=dpix_ret0;
-	dpix_n[4][0xa]=dpix_ret0;
-	dpix_n[4][0xb]=dpix_ret0;
-	dpix_n[4][0xc]=dpix_ret0;
-	dpix_n[4][0xd]=dpix_ret0;
-	dpix_n[4][0xe]=dpix_ret0;
-	dpix_n[4][0xf]=dpix_ret0;
-
-	dpix_n[5][0x0]=dpix_3b_0;
-	dpix_n[5][0x1]=dpix_3b_1;
-	dpix_n[5][0x2]=dpix_3b_2;
-	dpix_n[5][0x3]=dpix_ret0;
-	dpix_n[5][0x4]=dpix_ret0;
-	dpix_n[5][0x5]=dpix_ret0;
-	dpix_n[5][0x6]=dpix_ret0;
-	dpix_n[5][0x7]=dpix_ret0;
-	dpix_n[5][0x8]=dpix_ret0;
-	dpix_n[5][0x9]=dpix_ret0;
-	dpix_n[5][0xa]=dpix_ret0;
-	dpix_n[5][0xb]=dpix_ret0;
-	dpix_n[5][0xc]=dpix_ret0;
-	dpix_n[5][0xd]=dpix_ret0;
-	dpix_n[5][0xe]=dpix_ret0;
-	dpix_n[5][0xf]=dpix_ret0;
-
-	dpix_n[6][0x0]=dpix_2_0;
-	dpix_n[6][0x1]=dpix_ret0;
-	dpix_n[6][0x2]=dpix_ret0;
-	dpix_n[6][0x3]=dpix_ret0;
-	dpix_n[6][0x4]=dpix_2_4;
-	dpix_n[6][0x5]=dpix_ret0;
-	dpix_n[6][0x6]=dpix_ret0;
-	dpix_n[6][0x7]=dpix_ret0;
-	dpix_n[6][0x8]=dpix_2_8;
-	dpix_n[6][0x9]=dpix_ret0;
-	dpix_n[6][0xa]=dpix_ret0;
-	dpix_n[6][0xb]=dpix_ret0;
-	dpix_n[6][0xc]=dpix_ret0;
-	dpix_n[6][0xd]=dpix_ret0;
-	dpix_n[6][0xe]=dpix_ret0;
-	dpix_n[6][0xf]=dpix_ret0;
-
-	dpix_n[7][0x0]=dpix_3_0;
-	dpix_n[7][0x1]=dpix_3_1;
-	dpix_n[7][0x2]=dpix_3_2;
-	dpix_n[7][0x3]=dpix_ret0;
-	dpix_n[7][0x4]=dpix_ret0;
-	dpix_n[7][0x5]=dpix_ret0;
-	dpix_n[7][0x6]=dpix_ret0;
-	dpix_n[7][0x7]=dpix_ret0;
-	dpix_n[7][0x8]=dpix_ret0;
-	dpix_n[7][0x9]=dpix_ret0;
-	dpix_n[7][0xa]=dpix_ret0;
-	dpix_n[7][0xb]=dpix_ret0;
-	dpix_n[7][0xc]=dpix_ret0;
-	dpix_n[7][0xd]=dpix_ret0;
-	dpix_n[7][0xe]=dpix_ret0;
-	dpix_n[7][0xf]=dpix_ret0;
-
-	for(i=0;i<256;i++)
-		for(j=0;j<256;j++)
-			add_sat[i][j] = (i + j < 256) ? i + j : 255;
+	memset(alpha_s_1_lut, 0, sizeof(alpha_s_1_lut));
+	memset(dpix_lp_mode, 0, sizeof(dpix_lp_mode));
+	memset(dpix_sp_mode, 0, sizeof(dpix_sp_mode));
+	f3_alpha_set_level();
 }
 
 /******************************************************************************/
@@ -1475,6 +1253,707 @@ static void init_alpha_blend_func(void)
 
 /*============================================================================*/
 
+struct f3_scan_ctx
+{
+	const pen_t *clut;
+	UINT32 bgcolor;
+	UINT32 wmask_fx;
+	UINT16 *src[4], *src_s[4], *src_e[4];
+	UINT8 *tsrc[4], *tsrc_s[4];
+	UINT32 x_count[4], x_zoom[4];
+	UINT8 s[5];
+	UINT8 lm[4];
+	const UINT8 *mode_al0[8][2];
+	UINT8 mode_pd[8][2];
+};
+
+#define F3_ALPHA_SPRITE_STEP(s_mask, dst_expr, p_var, d_var, done_lbl) \
+do { \
+	if (s_mask) \
+	{ \
+		UINT8 _sp = (UINT8)((s_mask) & (p_var)); \
+		if (_sp) \
+		{ \
+			UINT8 _spm = dpix_sp_mode[_sp]; \
+			if (!_spm) \
+			{ \
+				if (!((p_var) & 0xf0)) goto done_lbl; \
+				{ \
+					UINT32 _spix = (dst_expr); \
+					if (_spix) \
+					{ \
+						const UINT8 *_al = alpha_s_1_lut[(p_var) >> 4]; \
+						if (_al) (d_var) = f3_blend32_d(_al, _spix, (d_var)); \
+					} \
+					(dst_expr) = (d_var); \
+					goto done_lbl; \
+				} \
+			} \
+			if (!((p_var) & 0xf0) && _spm <= 5) \
+			{ \
+				UINT32 _spix = (dst_expr); \
+				UINT8 _pd = c->mode_pd[_spm][0]; \
+				(d_var) = _spix ? f3_blend32_s(c->mode_al0[_spm][0], _spix) : 0; \
+				if (!_pd) { (dst_expr) = (d_var); goto done_lbl; } \
+				(p_var) |= _pd; \
+			} \
+			else if (f3_dpix_apply_cold(_spm, (dst_expr), 0, &(p_var), &(d_var))) \
+			{ \
+				(dst_expr) = (d_var); \
+				goto done_lbl; \
+			} \
+		} \
+	} \
+} while (0)
+
+#define F3_OPAQUE_PF_STEP(t_expr, s_expr, dst_expr, p_var, d_var, done_lbl) \
+do { \
+	if ((t_expr) & 0xf0) \
+	{ \
+		UINT32 _spix = clut[(s_expr)]; \
+		if (!((p_var) & 0xf0)) \
+		{ \
+			(dst_expr) = _spix; \
+			goto done_lbl; \
+		} \
+		if (_spix) \
+		{ \
+			const UINT8 *_al = alpha_s_1_lut[(p_var) >> 4]; \
+			if (_al) (d_var) = f3_blend32_d(_al, _spix, (d_var)); \
+		} \
+		(dst_expr) = (d_var); \
+		goto done_lbl; \
+	} \
+} while (0)
+
+#define F3_ALPHA_LAYER_STEP(lm_var, al0_ptr, pd_ptr, t_expr, s_expr, dst_expr, p_var, d_var, done_lbl) \
+do { \
+	UINT8 _tv = (t_expr); \
+	if (_tv & 0xf0) \
+	{ \
+		if ((lm_var) <= 1) \
+		{ \
+			UINT32 _spix = clut[(s_expr)]; \
+			if (!((p_var) & 0xf0)) \
+			{ \
+				(dst_expr) = _spix; \
+				goto done_lbl; \
+			} \
+			if (_spix) \
+			{ \
+				const UINT8 *_al = alpha_s_1_lut[(p_var) >> 4]; \
+				if (_al) (d_var) = f3_blend32_d(_al, _spix, (d_var)); \
+			} \
+			(dst_expr) = (d_var); \
+			goto done_lbl; \
+		} \
+		if (!((p_var) & 0xf0)) \
+		{ \
+			UINT8 _tr2 = (UINT8)(_tv & 1); \
+			UINT8 _pd = (pd_ptr)[_tr2]; \
+			if (_pd != 0xff) \
+			{ \
+				UINT32 _spix = clut[(s_expr)]; \
+				(d_var) = _spix ? f3_blend32_s((al0_ptr)[_tr2], _spix) : 0; \
+				if (!_pd) { (dst_expr) = (d_var); goto done_lbl; } \
+				(p_var) |= _pd; \
+			} \
+		} \
+		else if (f3_dpix_apply_cold((lm_var), clut[(s_expr)], (UINT8)(_tv & 1), &(p_var), &(d_var))) \
+		{ \
+			(dst_expr) = (d_var); \
+			goto done_lbl; \
+		} \
+	} \
+} while (0)
+
+#define F3_ALPHA_BG_STEP(dst_expr, p_var, d_var) \
+do { \
+	if (!((p_var) & 0xf0)) \
+	{ \
+		(dst_expr) = bgcolor; \
+	} \
+	else \
+	{ \
+		if (bgcolor) \
+		{ \
+			const UINT8 *_al = alpha_s_1_lut[(p_var) >> 4]; \
+			if (_al) (d_var) = f3_blend32_d(_al, bgcolor, (d_var)); \
+		} \
+		(dst_expr) = (d_var); \
+	} \
+} while (0)
+
+#if defined(__GNUC__)
+__attribute__((noinline))
+#endif
+static void f3_line_opaque_1x(UINT32 *dsti, const UINT8 *dstp, int length, int skip, const struct f3_scan_ctx *c)
+{
+	const pen_t *clut = c->clut;
+	const UINT32 bgcolor = c->bgcolor;
+	const UINT8 s0 = c->s[0], s1 = c->s[1], s2 = c->s[2], s3 = c->s[3], s4 = c->s[4];
+	UINT16 *src0 = c->src[0], *src_s0 = c->src_s[0], *src_e0 = c->src_e[0];
+	UINT8 *tsrc0 = c->tsrc[0], *tsrc_s0 = c->tsrc_s[0];
+	UINT16 *src1 = c->src[1], *src_s1 = c->src_s[1], *src_e1 = c->src_e[1];
+	UINT8 *tsrc1 = c->tsrc[1], *tsrc_s1 = c->tsrc_s[1];
+	UINT16 *src2 = c->src[2], *src_s2 = c->src_s[2], *src_e2 = c->src_e[2];
+	UINT8 *tsrc2 = c->tsrc[2], *tsrc_s2 = c->tsrc_s[2];
+	UINT16 *src3 = c->src[3], *src_s3 = c->src_s[3], *src_e3 = c->src_e[3];
+	UINT8 *tsrc3 = c->tsrc[3], *tsrc_s3 = c->tsrc_s[3];
+
+	if (skip >= 4)
+	{
+		int k;
+		for (k = 0; k < length; k++)
+		{
+			UINT8 p = dstp[k];
+			if (p != 0xff && !(s4 & p)) dsti[k] = bgcolor;
+		}
+		return;
+	}
+
+	while (length > 0)
+	{
+		int span = length;
+		int k;
+		if (skip == 0) { int r0 = (int)(src_e0 - src0); if (r0 < span) span = r0; }
+		if (skip <= 1) { int r1 = (int)(src_e1 - src1); if (r1 < span) span = r1; }
+		if (skip <= 2) { int r2 = (int)(src_e2 - src2); if (r2 < span) span = r2; }
+		{ int r3 = (int)(src_e3 - src3); if (r3 < span) span = r3; }
+
+		for (k = 0; k < span; k++)
+		{
+			UINT8 p = dstp[k];
+			if (!p)
+			{
+				if (skip == 0 && (tsrc0[k] & 0xf0)) dsti[k] = clut[src0[k]];
+				else if (skip <= 1 && (tsrc1[k] & 0xf0)) dsti[k] = clut[src1[k]];
+				else if (skip <= 2 && (tsrc2[k] & 0xf0)) dsti[k] = clut[src2[k]];
+				else if (tsrc3[k] & 0xf0) dsti[k] = clut[src3[k]];
+				else dsti[k] = bgcolor;
+			}
+			else if (p != 0xff)
+			{
+				if (skip == 0) { if (s0 & p) continue; if (tsrc0[k] & 0xf0) { dsti[k] = clut[src0[k]]; continue; } }
+				if (skip <= 1) { if (s1 & p) continue; if (tsrc1[k] & 0xf0) { dsti[k] = clut[src1[k]]; continue; } }
+				if (skip <= 2) { if (s2 & p) continue; if (tsrc2[k] & 0xf0) { dsti[k] = clut[src2[k]]; continue; } }
+				if (s3 & p) continue;
+				if (tsrc3[k] & 0xf0) { dsti[k] = clut[src3[k]]; continue; }
+				if (!(s4 & p)) dsti[k] = bgcolor;
+			}
+		}
+
+		length -= span;
+		dsti += span; dstp += span;
+		if (skip == 0) { src0 += span; tsrc0 += span; if (src0 == src_e0) { src0 = src_s0; tsrc0 = tsrc_s0; } }
+		if (skip <= 1) { src1 += span; tsrc1 += span; if (src1 == src_e1) { src1 = src_s1; tsrc1 = tsrc_s1; } }
+		if (skip <= 2) { src2 += span; tsrc2 += span; if (src2 == src_e2) { src2 = src_s2; tsrc2 = tsrc_s2; } }
+		src3 += span; tsrc3 += span; if (src3 == src_e3) { src3 = src_s3; tsrc3 = tsrc_s3; }
+	}
+}
+
+#if defined(__GNUC__)
+__attribute__((noinline))
+#endif
+static void f3_line_spalpha_1x(UINT32 *dsti, const UINT8 *dstp, int length, int skip, const struct f3_scan_ctx *c)
+{
+	const pen_t *clut = c->clut;
+	const UINT32 bgcolor = c->bgcolor;
+	const UINT8 s0 = c->s[0], s1 = c->s[1], s2 = c->s[2], s3 = c->s[3], s4 = c->s[4];
+	UINT16 *src0 = c->src[0], *src_s0 = c->src_s[0], *src_e0 = c->src_e[0];
+	UINT8 *tsrc0 = c->tsrc[0], *tsrc_s0 = c->tsrc_s[0];
+	UINT16 *src1 = c->src[1], *src_s1 = c->src_s[1], *src_e1 = c->src_e[1];
+	UINT8 *tsrc1 = c->tsrc[1], *tsrc_s1 = c->tsrc_s[1];
+	UINT16 *src2 = c->src[2], *src_s2 = c->src_s[2], *src_e2 = c->src_e[2];
+	UINT8 *tsrc2 = c->tsrc[2], *tsrc_s2 = c->tsrc_s[2];
+	UINT16 *src3 = c->src[3], *src_s3 = c->src_s[3], *src_e3 = c->src_e[3];
+	UINT8 *tsrc3 = c->tsrc[3], *tsrc_s3 = c->tsrc_s[3];
+
+	if (skip >= 4)
+	{
+		int k;
+		for (k = 0; k < length; k++)
+		{
+			UINT8 p = dstp[k];
+			if (!p) dsti[k] = bgcolor;
+			else if (p != 0xff)
+			{
+				UINT32 d = 0;
+				F3_ALPHA_SPRITE_STEP(s4, dsti[k], p, d, done_sp4);
+				F3_ALPHA_BG_STEP(dsti[k], p, d);
+				done_sp4: ;
+			}
+		}
+		return;
+	}
+
+	while (length > 0)
+	{
+		int span = length;
+		int k;
+		if (skip == 0) { int r0 = (int)(src_e0 - src0); if (r0 < span) span = r0; }
+		if (skip <= 1) { int r1 = (int)(src_e1 - src1); if (r1 < span) span = r1; }
+		if (skip <= 2) { int r2 = (int)(src_e2 - src2); if (r2 < span) span = r2; }
+		{ int r3 = (int)(src_e3 - src3); if (r3 < span) span = r3; }
+
+		for (k = 0; k < span; k++)
+		{
+			UINT8 p = dstp[k];
+			if (!p)
+			{
+				if (skip == 0 && (tsrc0[k] & 0xf0)) dsti[k] = clut[src0[k]];
+				else if (skip <= 1 && (tsrc1[k] & 0xf0)) dsti[k] = clut[src1[k]];
+				else if (skip <= 2 && (tsrc2[k] & 0xf0)) dsti[k] = clut[src2[k]];
+				else if (tsrc3[k] & 0xf0) dsti[k] = clut[src3[k]];
+				else dsti[k] = bgcolor;
+			}
+			else if (p != 0xff)
+			{
+				UINT32 d = 0;
+				if (skip == 0)
+				{
+					F3_ALPHA_SPRITE_STEP(s0, dsti[k], p, d, done_sp);
+					F3_OPAQUE_PF_STEP(tsrc0[k], src0[k], dsti[k], p, d, done_sp);
+				}
+				if (skip <= 1)
+				{
+					F3_ALPHA_SPRITE_STEP(s1, dsti[k], p, d, done_sp);
+					F3_OPAQUE_PF_STEP(tsrc1[k], src1[k], dsti[k], p, d, done_sp);
+				}
+				if (skip <= 2)
+				{
+					F3_ALPHA_SPRITE_STEP(s2, dsti[k], p, d, done_sp);
+					F3_OPAQUE_PF_STEP(tsrc2[k], src2[k], dsti[k], p, d, done_sp);
+				}
+				F3_ALPHA_SPRITE_STEP(s3, dsti[k], p, d, done_sp);
+				F3_OPAQUE_PF_STEP(tsrc3[k], src3[k], dsti[k], p, d, done_sp);
+				F3_ALPHA_SPRITE_STEP(s4, dsti[k], p, d, done_sp);
+				F3_ALPHA_BG_STEP(dsti[k], p, d);
+				done_sp: ;
+			}
+		}
+
+		length -= span;
+		dsti += span; dstp += span;
+		if (skip == 0) { src0 += span; tsrc0 += span; if (src0 == src_e0) { src0 = src_s0; tsrc0 = tsrc_s0; } }
+		if (skip <= 1) { src1 += span; tsrc1 += span; if (src1 == src_e1) { src1 = src_s1; tsrc1 = tsrc_s1; } }
+		if (skip <= 2) { src2 += span; tsrc2 += span; if (src2 == src_e2) { src2 = src_s2; tsrc2 = tsrc_s2; } }
+		src3 += span; tsrc3 += span; if (src3 == src_e3) { src3 = src_s3; tsrc3 = tsrc_s3; }
+	}
+}
+
+#if defined(__GNUC__)
+__attribute__((noinline))
+#endif
+static void f3_line_alpha1_1x(UINT32 *dsti, const UINT8 *dstp, int length, int skip, int a_idx, const struct f3_scan_ctx *c)
+{
+	const pen_t *clut = c->clut;
+	const UINT32 bgcolor = c->bgcolor;
+	const int n = 4 - skip;
+	const int a_rel = a_idx - skip;
+	const UINT8 a_lm = c->lm[a_idx];
+	const UINT8 *als0 = c->mode_al0[a_lm & 7][0];
+	const UINT8 *als1 = c->mode_al0[a_lm & 7][1];
+	const UINT8 pd0 = c->mode_pd[a_lm & 7][0];
+	const UINT8 pd1 = c->mode_pd[a_lm & 7][1];
+	const UINT8 *ald0 = (pd0 && pd0 != 0xff) ? alpha_s_1_lut[pd0 >> 4] : 0;
+	const UINT8 *ald1 = (pd1 && pd1 != 0xff) ? alpha_s_1_lut[pd1 >> 4] : 0;
+	const int uniform_blend = (a_lm <= 5 && pd0 && pd0 != 0xff && ald0);
+	const UINT8 s0 = c->s[0], s1 = c->s[1], s2 = c->s[2], s3 = c->s[3], s4 = c->s[4];
+	const UINT8 lm0 = c->lm[0], lm1 = c->lm[1], lm2 = c->lm[2], lm3 = c->lm[3];
+	const UINT8 * const *al0_0 = c->mode_al0[lm0 & 7];
+	const UINT8 * const *al0_1 = c->mode_al0[lm1 & 7];
+	const UINT8 * const *al0_2 = c->mode_al0[lm2 & 7];
+	const UINT8 * const *al0_3 = c->mode_al0[lm3 & 7];
+	const UINT8 *pd_0 = c->mode_pd[lm0 & 7];
+	const UINT8 *pd_1 = c->mode_pd[lm1 & 7];
+	const UINT8 *pd_2 = c->mode_pd[lm2 & 7];
+	const UINT8 *pd_3 = c->mode_pd[lm3 & 7];
+	UINT16 *src0 = c->src[0], *src_s0 = c->src_s[0], *src_e0 = c->src_e[0];
+	UINT8 *tsrc0 = c->tsrc[0], *tsrc_s0 = c->tsrc_s[0];
+	UINT16 *src1 = c->src[1], *src_s1 = c->src_s[1], *src_e1 = c->src_e[1];
+	UINT8 *tsrc1 = c->tsrc[1], *tsrc_s1 = c->tsrc_s[1];
+	UINT16 *src2 = c->src[2], *src_s2 = c->src_s[2], *src_e2 = c->src_e[2];
+	UINT8 *tsrc2 = c->tsrc[2], *tsrc_s2 = c->tsrc_s[2];
+	UINT16 *src3 = c->src[3], *src_s3 = c->src_s[3], *src_e3 = c->src_e[3];
+	UINT8 *tsrc3 = c->tsrc[3], *tsrc_s3 = c->tsrc_s[3];
+
+	while (length > 0)
+	{
+		int span = length;
+		int k;
+		UINT16 *as0, *as1, *as2, *as3;
+		UINT8 *at0, *at1, *at2, *at3;
+		if (skip == 0) { int r0 = (int)(src_e0 - src0); if (r0 < span) span = r0; }
+		if (skip <= 1) { int r1 = (int)(src_e1 - src1); if (r1 < span) span = r1; }
+		if (skip <= 2) { int r2 = (int)(src_e2 - src2); if (r2 < span) span = r2; }
+		if (skip <= 3) { int r3 = (int)(src_e3 - src3); if (r3 < span) span = r3; }
+
+		if (skip == 0) { as0 = src0; at0 = tsrc0; as1 = src1; at1 = tsrc1; as2 = src2; at2 = tsrc2; as3 = src3; at3 = tsrc3; }
+		else if (skip == 1) { as0 = src1; at0 = tsrc1; as1 = src2; at1 = tsrc2; as2 = src3; at2 = tsrc3; as3 = src3; at3 = tsrc3; }
+		else if (skip == 2) { as0 = src2; at0 = tsrc2; as1 = src3; at1 = tsrc3; as2 = src3; at2 = tsrc3; as3 = src3; at3 = tsrc3; }
+		else { as0 = src3; at0 = tsrc3; as1 = src3; at1 = tsrc3; as2 = src3; at2 = tsrc3; as3 = src3; at3 = tsrc3; }
+
+		for (k = 0; k < span; k++)
+		{
+			UINT8 p = dstp[k];
+			if (!p)
+			{
+				UINT8 tv;
+				UINT32 fg, bg;
+				if (a_rel == 0)
+				{
+					tv = at0[k];
+					if (n > 1 && (at1[k] & 0xf0)) bg = clut[as1[k]];
+					else if (n > 2 && (at2[k] & 0xf0)) bg = clut[as2[k]];
+					else if (n > 3 && (at3[k] & 0xf0)) bg = clut[as3[k]];
+					else bg = bgcolor;
+					if (!(tv & 0xf0))
+					{
+						dsti[k] = bg;
+						continue;
+					}
+					fg = clut[as0[k]];
+				}
+				else /* a_rel == 1 */
+				{
+					if (at0[k] & 0xf0)
+					{
+						dsti[k] = clut[as0[k]];
+						continue;
+					}
+					tv = at1[k];
+					if (n > 2 && (at2[k] & 0xf0)) bg = clut[as2[k]];
+					else if (n > 3 && (at3[k] & 0xf0)) bg = clut[as3[k]];
+					else bg = bgcolor;
+					if (!(tv & 0xf0))
+					{
+						dsti[k] = bg;
+						continue;
+					}
+					fg = clut[as1[k]];
+				}
+
+				if (uniform_blend)
+				{
+					dsti[k] = f3_blend32_sd(als0, fg, ald0, bg);
+				}
+				else
+				{
+					UINT8 tr = (UINT8)(tv & 1);
+					UINT8 pd = tr ? pd1 : pd0;
+					if (pd == 0xff)
+						dsti[k] = bg;
+					else if (!pd)
+						dsti[k] = f3_blend32_s(tr ? als1 : als0, fg);
+					else
+					{
+						const UINT8 *als = tr ? als1 : als0;
+						const UINT8 *ald = tr ? ald1 : ald0;
+						dsti[k] = ald ? f3_blend32_sd(als, fg, ald, bg) : f3_blend32_s(als, fg);
+					}
+				}
+			}
+			else if (p != 0xff)
+			{
+				UINT32 d = 0;
+				if (skip == 0)
+				{
+					F3_ALPHA_SPRITE_STEP(s0, dsti[k], p, d, done_s1);
+					F3_ALPHA_LAYER_STEP(lm0, al0_0, pd_0, tsrc0[k], src0[k], dsti[k], p, d, done_s1);
+				}
+				if (skip <= 1)
+				{
+					F3_ALPHA_SPRITE_STEP(s1, dsti[k], p, d, done_s1);
+					F3_ALPHA_LAYER_STEP(lm1, al0_1, pd_1, tsrc1[k], src1[k], dsti[k], p, d, done_s1);
+				}
+				if (skip <= 2)
+				{
+					F3_ALPHA_SPRITE_STEP(s2, dsti[k], p, d, done_s1);
+					F3_ALPHA_LAYER_STEP(lm2, al0_2, pd_2, tsrc2[k], src2[k], dsti[k], p, d, done_s1);
+				}
+				if (skip <= 3)
+				{
+					F3_ALPHA_SPRITE_STEP(s3, dsti[k], p, d, done_s1);
+					F3_ALPHA_LAYER_STEP(lm3, al0_3, pd_3, tsrc3[k], src3[k], dsti[k], p, d, done_s1);
+				}
+				F3_ALPHA_SPRITE_STEP(s4, dsti[k], p, d, done_s1);
+				F3_ALPHA_BG_STEP(dsti[k], p, d);
+				done_s1: ;
+			}
+		}
+
+		length -= span;
+		dsti += span; dstp += span;
+		if (skip == 0) { src0 += span; tsrc0 += span; if (src0 == src_e0) { src0 = src_s0; tsrc0 = tsrc_s0; } }
+		if (skip <= 1) { src1 += span; tsrc1 += span; if (src1 == src_e1) { src1 = src_s1; tsrc1 = tsrc_s1; } }
+		if (skip <= 2) { src2 += span; tsrc2 += span; if (src2 == src_e2) { src2 = src_s2; tsrc2 = tsrc_s2; } }
+		if (skip <= 3) { src3 += span; tsrc3 += span; if (src3 == src_e3) { src3 = src_s3; tsrc3 = tsrc_s3; } }
+	}
+}
+
+#if defined(__GNUC__)
+__attribute__((noinline))
+#endif
+static void f3_line_alpha_1x(UINT32 *dsti, const UINT8 *dstp, int length, int skip, const struct f3_scan_ctx *c)
+{
+	const pen_t *clut = c->clut;
+	const UINT32 bgcolor = c->bgcolor;
+	const UINT8 s0 = c->s[0], s1 = c->s[1], s2 = c->s[2], s3 = c->s[3], s4 = c->s[4];
+	const UINT8 lm0 = c->lm[0], lm1 = c->lm[1], lm2 = c->lm[2], lm3 = c->lm[3];
+	const UINT8 * const *al0_0 = c->mode_al0[lm0 & 7];
+	const UINT8 * const *al0_1 = c->mode_al0[lm1 & 7];
+	const UINT8 * const *al0_2 = c->mode_al0[lm2 & 7];
+	const UINT8 * const *al0_3 = c->mode_al0[lm3 & 7];
+	const UINT8 *pd_0 = c->mode_pd[lm0 & 7];
+	const UINT8 *pd_1 = c->mode_pd[lm1 & 7];
+	const UINT8 *pd_2 = c->mode_pd[lm2 & 7];
+	const UINT8 *pd_3 = c->mode_pd[lm3 & 7];
+	UINT16 *src0 = c->src[0], *src_s0 = c->src_s[0], *src_e0 = c->src_e[0];
+	UINT8 *tsrc0 = c->tsrc[0], *tsrc_s0 = c->tsrc_s[0];
+	UINT16 *src1 = c->src[1], *src_s1 = c->src_s[1], *src_e1 = c->src_e[1];
+	UINT8 *tsrc1 = c->tsrc[1], *tsrc_s1 = c->tsrc_s[1];
+	UINT16 *src2 = c->src[2], *src_s2 = c->src_s[2], *src_e2 = c->src_e[2];
+	UINT8 *tsrc2 = c->tsrc[2], *tsrc_s2 = c->tsrc_s[2];
+	UINT16 *src3 = c->src[3], *src_s3 = c->src_s[3], *src_e3 = c->src_e[3];
+	UINT8 *tsrc3 = c->tsrc[3], *tsrc_s3 = c->tsrc_s[3];
+
+	while (length > 0)
+	{
+		int span = length;
+		int k;
+		if (skip == 0) { int r0 = (int)(src_e0 - src0); if (r0 < span) span = r0; }
+		if (skip <= 1) { int r1 = (int)(src_e1 - src1); if (r1 < span) span = r1; }
+		if (skip <= 2) { int r2 = (int)(src_e2 - src2); if (r2 < span) span = r2; }
+		if (skip <= 3) { int r3 = (int)(src_e3 - src3); if (r3 < span) span = r3; }
+
+		for (k = 0; k < span; k++)
+		{
+			UINT8 p = dstp[k];
+			if (!p)
+			{
+				UINT32 d = 0;
+				if (skip == 0) { F3_ALPHA_LAYER_STEP(lm0, al0_0, pd_0, tsrc0[k], src0[k], dsti[k], p, d, done_a1); }
+				if (skip <= 1) { F3_ALPHA_LAYER_STEP(lm1, al0_1, pd_1, tsrc1[k], src1[k], dsti[k], p, d, done_a1); }
+				if (skip <= 2) { F3_ALPHA_LAYER_STEP(lm2, al0_2, pd_2, tsrc2[k], src2[k], dsti[k], p, d, done_a1); }
+				if (skip <= 3) { F3_ALPHA_LAYER_STEP(lm3, al0_3, pd_3, tsrc3[k], src3[k], dsti[k], p, d, done_a1); }
+				F3_ALPHA_BG_STEP(dsti[k], p, d);
+				done_a1: ;
+			}
+			else if (p != 0xff)
+			{
+				UINT32 d = 0;
+				if (skip == 0)
+				{
+					F3_ALPHA_SPRITE_STEP(s0, dsti[k], p, d, done_a2);
+					F3_ALPHA_LAYER_STEP(lm0, al0_0, pd_0, tsrc0[k], src0[k], dsti[k], p, d, done_a2);
+				}
+				if (skip <= 1)
+				{
+					F3_ALPHA_SPRITE_STEP(s1, dsti[k], p, d, done_a2);
+					F3_ALPHA_LAYER_STEP(lm1, al0_1, pd_1, tsrc1[k], src1[k], dsti[k], p, d, done_a2);
+				}
+				if (skip <= 2)
+				{
+					F3_ALPHA_SPRITE_STEP(s2, dsti[k], p, d, done_a2);
+					F3_ALPHA_LAYER_STEP(lm2, al0_2, pd_2, tsrc2[k], src2[k], dsti[k], p, d, done_a2);
+				}
+				if (skip <= 3)
+				{
+					F3_ALPHA_SPRITE_STEP(s3, dsti[k], p, d, done_a2);
+					F3_ALPHA_LAYER_STEP(lm3, al0_3, pd_3, tsrc3[k], src3[k], dsti[k], p, d, done_a2);
+				}
+				F3_ALPHA_SPRITE_STEP(s4, dsti[k], p, d, done_a2);
+				F3_ALPHA_BG_STEP(dsti[k], p, d);
+				done_a2: ;
+			}
+		}
+
+		length -= span;
+		dsti += span; dstp += span;
+		if (skip == 0) { src0 += span; tsrc0 += span; if (src0 == src_e0) { src0 = src_s0; tsrc0 = tsrc_s0; } }
+		if (skip <= 1) { src1 += span; tsrc1 += span; if (src1 == src_e1) { src1 = src_s1; tsrc1 = tsrc_s1; } }
+		if (skip <= 2) { src2 += span; tsrc2 += span; if (src2 == src_e2) { src2 = src_s2; tsrc2 = tsrc_s2; } }
+		if (skip <= 3) { src3 += span; tsrc3 += span; if (src3 == src_e3) { src3 = src_s3; tsrc3 = tsrc_s3; } }
+	}
+}
+
+#if defined(__GNUC__)
+__attribute__((noinline))
+#endif
+static void f3_line_opaque_zm(UINT32 *dsti, const UINT8 *dstp, int length, int skip, const struct f3_scan_ctx *c)
+{
+	const pen_t *clut = c->clut;
+	const UINT32 bgcolor = c->bgcolor;
+	const UINT32 wmask_fx = c->wmask_fx;
+	const UINT8 s0 = c->s[0], s1 = c->s[1], s2 = c->s[2], s3 = c->s[3], s4 = c->s[4];
+	const UINT16 *src_s0 = c->src_s[0], *src_s1 = c->src_s[1], *src_s2 = c->src_s[2], *src_s3 = c->src_s[3];
+	const UINT8 *tsrc_s0 = c->tsrc_s[0], *tsrc_s1 = c->tsrc_s[1], *tsrc_s2 = c->tsrc_s[2], *tsrc_s3 = c->tsrc_s[3];
+	UINT32 fx0 = (skip <= 0) ? (((UINT32)(c->src[0] - src_s0) << 16) | c->x_count[0]) : 0;
+	UINT32 fx1 = (skip <= 1) ? (((UINT32)(c->src[1] - src_s1) << 16) | c->x_count[1]) : 0;
+	UINT32 fx2 = (skip <= 2) ? (((UINT32)(c->src[2] - src_s2) << 16) | c->x_count[2]) : 0;
+	UINT32 fx3 = (skip <= 3) ? (((UINT32)(c->src[3] - src_s3) << 16) | c->x_count[3]) : 0;
+	const UINT32 xz0 = c->x_zoom[0], xz1 = c->x_zoom[1], xz2 = c->x_zoom[2], xz3 = c->x_zoom[3];
+	int k;
+
+	for (k = 0; k < length; k++)
+	{
+		UINT8 p = dstp[k];
+		if (!p)
+		{
+			if (skip == 0 && (tsrc_s0[fx0 >> 16] & 0xf0)) dsti[k] = clut[src_s0[fx0 >> 16]];
+			else if (skip <= 1 && (tsrc_s1[fx1 >> 16] & 0xf0)) dsti[k] = clut[src_s1[fx1 >> 16]];
+			else if (skip <= 2 && (tsrc_s2[fx2 >> 16] & 0xf0)) dsti[k] = clut[src_s2[fx2 >> 16]];
+			else if (skip <= 3 && (tsrc_s3[fx3 >> 16] & 0xf0)) dsti[k] = clut[src_s3[fx3 >> 16]];
+			else dsti[k] = bgcolor;
+		}
+		else if (p != 0xff)
+		{
+			if (skip == 0) { if (s0 & p) goto next_oz; if (tsrc_s0[fx0 >> 16] & 0xf0) { dsti[k] = clut[src_s0[fx0 >> 16]]; goto next_oz; } }
+			if (skip <= 1) { if (s1 & p) goto next_oz; if (tsrc_s1[fx1 >> 16] & 0xf0) { dsti[k] = clut[src_s1[fx1 >> 16]]; goto next_oz; } }
+			if (skip <= 2) { if (s2 & p) goto next_oz; if (tsrc_s2[fx2 >> 16] & 0xf0) { dsti[k] = clut[src_s2[fx2 >> 16]]; goto next_oz; } }
+			if (skip <= 3) { if (s3 & p) goto next_oz; if (tsrc_s3[fx3 >> 16] & 0xf0) { dsti[k] = clut[src_s3[fx3 >> 16]]; goto next_oz; } }
+			if (!(s4 & p)) dsti[k] = bgcolor;
+		}
+		next_oz:
+		fx0 = (fx0 + xz0) & wmask_fx;
+		fx1 = (fx1 + xz1) & wmask_fx;
+		fx2 = (fx2 + xz2) & wmask_fx;
+		fx3 = (fx3 + xz3) & wmask_fx;
+	}
+}
+
+#if defined(__GNUC__)
+__attribute__((noinline))
+#endif
+static void f3_line_alpha_zm(UINT32 *dsti, const UINT8 *dstp, int length, int skip, int pf_noalpha, const struct f3_scan_ctx *c)
+{
+	const pen_t *clut = c->clut;
+	const UINT32 bgcolor = c->bgcolor;
+	const UINT32 wmask_fx = c->wmask_fx;
+	const UINT8 s0 = c->s[0], s1 = c->s[1], s2 = c->s[2], s3 = c->s[3], s4 = c->s[4];
+	const UINT8 lm0 = c->lm[0], lm1 = c->lm[1], lm2 = c->lm[2], lm3 = c->lm[3];
+	const UINT8 * const *al0_0 = c->mode_al0[lm0 & 7];
+	const UINT8 * const *al0_1 = c->mode_al0[lm1 & 7];
+	const UINT8 * const *al0_2 = c->mode_al0[lm2 & 7];
+	const UINT8 * const *al0_3 = c->mode_al0[lm3 & 7];
+	const UINT8 *pd_0 = c->mode_pd[lm0 & 7];
+	const UINT8 *pd_1 = c->mode_pd[lm1 & 7];
+	const UINT8 *pd_2 = c->mode_pd[lm2 & 7];
+	const UINT8 *pd_3 = c->mode_pd[lm3 & 7];
+	const UINT16 *src_s0 = c->src_s[0], *src_s1 = c->src_s[1], *src_s2 = c->src_s[2], *src_s3 = c->src_s[3];
+	const UINT8 *tsrc_s0 = c->tsrc_s[0], *tsrc_s1 = c->tsrc_s[1], *tsrc_s2 = c->tsrc_s[2], *tsrc_s3 = c->tsrc_s[3];
+	UINT32 fx0 = (skip <= 0) ? (((UINT32)(c->src[0] - src_s0) << 16) | c->x_count[0]) : 0;
+	UINT32 fx1 = (skip <= 1) ? (((UINT32)(c->src[1] - src_s1) << 16) | c->x_count[1]) : 0;
+	UINT32 fx2 = (skip <= 2) ? (((UINT32)(c->src[2] - src_s2) << 16) | c->x_count[2]) : 0;
+	UINT32 fx3 = (skip <= 3) ? (((UINT32)(c->src[3] - src_s3) << 16) | c->x_count[3]) : 0;
+	const UINT32 xz0 = c->x_zoom[0], xz1 = c->x_zoom[1], xz2 = c->x_zoom[2], xz3 = c->x_zoom[3];
+	int k;
+
+	if (pf_noalpha)
+	{
+		for (k = 0; k < length; k++)
+		{
+			UINT8 p = dstp[k];
+			if (!p)
+			{
+				if (skip == 0 && (tsrc_s0[fx0 >> 16] & 0xf0)) dsti[k] = clut[src_s0[fx0 >> 16]];
+				else if (skip <= 1 && (tsrc_s1[fx1 >> 16] & 0xf0)) dsti[k] = clut[src_s1[fx1 >> 16]];
+				else if (skip <= 2 && (tsrc_s2[fx2 >> 16] & 0xf0)) dsti[k] = clut[src_s2[fx2 >> 16]];
+				else if (skip <= 3 && (tsrc_s3[fx3 >> 16] & 0xf0)) dsti[k] = clut[src_s3[fx3 >> 16]];
+				else dsti[k] = bgcolor;
+			}
+			else if (p != 0xff)
+			{
+				UINT32 d = 0;
+				if (skip == 0)
+				{
+					UINT32 i0 = fx0 >> 16;
+					F3_ALPHA_SPRITE_STEP(s0, dsti[k], p, d, done_zsp);
+					F3_OPAQUE_PF_STEP(tsrc_s0[i0], src_s0[i0], dsti[k], p, d, done_zsp);
+				}
+				if (skip <= 1)
+				{
+					UINT32 i1 = fx1 >> 16;
+					F3_ALPHA_SPRITE_STEP(s1, dsti[k], p, d, done_zsp);
+					F3_OPAQUE_PF_STEP(tsrc_s1[i1], src_s1[i1], dsti[k], p, d, done_zsp);
+				}
+				if (skip <= 2)
+				{
+					UINT32 i2 = fx2 >> 16;
+					F3_ALPHA_SPRITE_STEP(s2, dsti[k], p, d, done_zsp);
+					F3_OPAQUE_PF_STEP(tsrc_s2[i2], src_s2[i2], dsti[k], p, d, done_zsp);
+				}
+				if (skip <= 3)
+				{
+					UINT32 i3 = fx3 >> 16;
+					F3_ALPHA_SPRITE_STEP(s3, dsti[k], p, d, done_zsp);
+					F3_OPAQUE_PF_STEP(tsrc_s3[i3], src_s3[i3], dsti[k], p, d, done_zsp);
+				}
+				F3_ALPHA_SPRITE_STEP(s4, dsti[k], p, d, done_zsp);
+				F3_ALPHA_BG_STEP(dsti[k], p, d);
+				done_zsp: ;
+			}
+			fx0 = (fx0 + xz0) & wmask_fx;
+			fx1 = (fx1 + xz1) & wmask_fx;
+			fx2 = (fx2 + xz2) & wmask_fx;
+			fx3 = (fx3 + xz3) & wmask_fx;
+		}
+		return;
+	}
+
+	for (k = 0; k < length; k++)
+	{
+		UINT8 p = dstp[k];
+		if (p != 0xff)
+		{
+			UINT32 d = 0;
+			if (!p)
+			{
+				if (skip == 0) { UINT32 i0 = fx0 >> 16; F3_ALPHA_LAYER_STEP(lm0, al0_0, pd_0, tsrc_s0[i0], src_s0[i0], dsti[k], p, d, done_zm); }
+				if (skip <= 1) { UINT32 i1 = fx1 >> 16; F3_ALPHA_LAYER_STEP(lm1, al0_1, pd_1, tsrc_s1[i1], src_s1[i1], dsti[k], p, d, done_zm); }
+				if (skip <= 2) { UINT32 i2 = fx2 >> 16; F3_ALPHA_LAYER_STEP(lm2, al0_2, pd_2, tsrc_s2[i2], src_s2[i2], dsti[k], p, d, done_zm); }
+				if (skip <= 3) { UINT32 i3 = fx3 >> 16; F3_ALPHA_LAYER_STEP(lm3, al0_3, pd_3, tsrc_s3[i3], src_s3[i3], dsti[k], p, d, done_zm); }
+				F3_ALPHA_BG_STEP(dsti[k], p, d);
+			}
+			else
+			{
+				if (skip == 0)
+				{
+					UINT32 i0 = fx0 >> 16;
+					F3_ALPHA_SPRITE_STEP(s0, dsti[k], p, d, done_zm);
+					F3_ALPHA_LAYER_STEP(lm0, al0_0, pd_0, tsrc_s0[i0], src_s0[i0], dsti[k], p, d, done_zm);
+				}
+				if (skip <= 1)
+				{
+					UINT32 i1 = fx1 >> 16;
+					F3_ALPHA_SPRITE_STEP(s1, dsti[k], p, d, done_zm);
+					F3_ALPHA_LAYER_STEP(lm1, al0_1, pd_1, tsrc_s1[i1], src_s1[i1], dsti[k], p, d, done_zm);
+				}
+				if (skip <= 2)
+				{
+					UINT32 i2 = fx2 >> 16;
+					F3_ALPHA_SPRITE_STEP(s2, dsti[k], p, d, done_zm);
+					F3_ALPHA_LAYER_STEP(lm2, al0_2, pd_2, tsrc_s2[i2], src_s2[i2], dsti[k], p, d, done_zm);
+				}
+				if (skip <= 3)
+				{
+					UINT32 i3 = fx3 >> 16;
+					F3_ALPHA_SPRITE_STEP(s3, dsti[k], p, d, done_zm);
+					F3_ALPHA_LAYER_STEP(lm3, al0_3, pd_3, tsrc_s3[i3], src_s3[i3], dsti[k], p, d, done_zm);
+				}
+				F3_ALPHA_SPRITE_STEP(s4, dsti[k], p, d, done_zm);
+				F3_ALPHA_BG_STEP(dsti[k], p, d);
+			}
+			done_zm: ;
+		}
+		fx0 = (fx0 + xz0) & wmask_fx;
+		fx1 = (fx1 + xz1) & wmask_fx;
+		fx2 = (fx2 + xz2) & wmask_fx;
+		fx3 = (fx3 + xz3) & wmask_fx;
+	}
+}
+
 static INLINE void f3_drawscanlines(
 		struct mame_bitmap *bitmap,int x,int xsize,INT16 *draw_line_num,
 		const struct f3_line_inf **line_t,
@@ -1482,39 +1961,31 @@ static INLINE void f3_drawscanlines(
 		UINT32 orient,
 		int skip_layer_num)
 {
-	pen_t *clut = &Machine->remapped_colortable[0];
-	UINT32 bgcolor=clut[0];
-	int length;
-
+	struct f3_scan_ctx ctx;
 	UINT32 sprite_noalp_0=sprite[0]&0x100;
 	UINT32 sprite_noalp_1=sprite[1]&0x100;
 	UINT32 sprite_noalp_2=sprite[2]&0x100;
 	UINT32 sprite_noalp_3=sprite[3]&0x100;
 	UINT32 sprite_noalp_4=sprite[4]&0x100;
-
-	UINT16 *src0=0,*src_s0=0,*src_e0=0;
-	UINT8 *tsrc0=0,*tsrc_s0=0;
-	UINT32 x_count0=0,x_zoom0=0;
-
-	UINT16 *src1=0,*src_s1=0,*src_e1=0;
-	UINT8 *tsrc1=0,*tsrc_s1=0;
-	UINT32 x_count1=0,x_zoom1=0;
-
-	UINT16 *src2=0,*src_s2=0,*src_e2=0;
-	UINT8 *tsrc2=0,*tsrc_s2=0;
-	UINT32 x_count2=0,x_zoom2=0;
-
-	UINT16 *src3=0,*src_s3=0,*src_e3=0;
-	UINT8 *tsrc3=0,*tsrc_s3=0;
-	UINT32 x_count3=0,x_zoom3=0;
-
-	const int lp0_noalpha = (dpix_lp[0] == dpix_n[0]);
-	const int lp1_noalpha = (dpix_lp[1] == dpix_n[0]);
-	const int lp2_noalpha = (dpix_lp[2] == dpix_n[0]);
-	const int lp3_noalpha = (dpix_lp[3] == dpix_n[0]);
-
-	UINT8 *dstp0,*dstp;
-
+	const UINT8 lm0 = dpix_lp_mode[0];
+	const UINT8 lm1 = dpix_lp_mode[1];
+	const UINT8 lm2 = dpix_lp_mode[2];
+	const UINT8 lm3 = dpix_lp_mode[3];
+	const int all_noalpha =
+		sprite_noalp_4 &&
+		(skip_layer_num > 3 || (lm3 == 0 && sprite_noalp_3)) &&
+		(skip_layer_num > 2 || (lm2 == 0 && sprite_noalp_2)) &&
+		(skip_layer_num > 1 || (lm1 == 0 && sprite_noalp_1)) &&
+		(skip_layer_num > 0 || (lm0 == 0 && sprite_noalp_0));
+	const int pf_noalpha =
+		(skip_layer_num > 3 || lm3 <= 1) &&
+		(skip_layer_num > 2 || lm2 <= 1) &&
+		(skip_layer_num > 1 || lm1 <= 1) &&
+		(skip_layer_num > 0 || lm0 <= 1);
+	int alpha_pf_cnt = 0;
+	int alpha_pf_idx = -1;
+	UINT8 *dstp0;
+	UINT32 *dsti0;
 	int yadv = bitmap->rowpixels;
 	int i=0,y=draw_line_num[0];
 	int ty = y;
@@ -1526,6 +1997,7 @@ static INLINE void f3_drawscanlines(
 	}
 
 	dstp0 = (UINT8 *)pri_alp_bitmap->line[ty] + x;
+	dsti0 = (UINT32 *)bitmap->line[ty] + x;
 
 	pdest_2a = f3_alpha_level_2ad ? 0x10 : 0;
 	pdest_2b = f3_alpha_level_2bd ? 0x20 : 0;
@@ -1536,133 +2008,110 @@ static INLINE void f3_drawscanlines(
 	tr_3a =(f3_alpha_level_3as==0 && f3_alpha_level_3ad==255) ? -1 : 0;
 	tr_3b =(f3_alpha_level_3bs==0 && f3_alpha_level_3bd==255) ? -1 : 1;
 
-
-/*	if (bitmap->depth == 32)*/
+	ctx.clut = &Machine->remapped_colortable[0];
+	ctx.bgcolor = ctx.clut[0];
+	ctx.wmask_fx = ((UINT32)width_mask << 16) | 0xffffU;
+	ctx.s[0] = (UINT8)(sprite[0] & 0x0f);
+	ctx.s[1] = (UINT8)(sprite[1] & 0x0f);
+	ctx.s[2] = (UINT8)(sprite[2] & 0x0f);
+	ctx.s[3] = (UINT8)(sprite[3] & 0x0f);
+	ctx.s[4] = (UINT8)(sprite[4] & 0x0f);
+	ctx.lm[0] = lm0; ctx.lm[1] = lm1; ctx.lm[2] = lm2; ctx.lm[3] = lm3;
+	ctx.x_zoom[0] = ctx.x_zoom[1] = ctx.x_zoom[2] = ctx.x_zoom[3] = 0x10000;
+	if (!pf_noalpha)
 	{
-		UINT32 *dsti0,*dsti;
-		dsti0 = (UINT32 *)bitmap->line[ty] + x;
-		while(1)
+		int L;
+		for (L = skip_layer_num; L < 4; L++)
 		{
-			length=xsize;
-			dsti = dsti0;
-			dstp = dstp0;
-
-			switch(skip_layer_num)
+			if (ctx.lm[L] >= 2)
 			{
-				case 0: GET_PIXMAP_POINTER(0)
-				case 1: GET_PIXMAP_POINTER(1)
-				case 2: GET_PIXMAP_POINTER(2)
-				case 3: GET_PIXMAP_POINTER(3)
-			}
-
-			while (1)
-			{
-				pval=*dstp;
-				if (pval!=0xff)
-				{
-					UINT8 sprite_pri;
-					switch(skip_layer_num)
-					{
-						case 0: if((sprite_pri=sprite[0]&pval))
-								{
-									if(sprite_noalp_0) break;
-									if(!dpix_sp[sprite_pri]) break;
-									if(dpix_sp[sprite_pri][pval>>4](*dsti)) {*dsti=dval;break;}
-								}
-								{tval=*tsrc0;if(tval&0xf0) {if(lp0_noalpha){*dsti=clut[*src0];break;} if(dpix_lp[0][pval>>4](clut[*src0])) {*dsti=dval;break;}}}
-						case 1: if((sprite_pri=sprite[1]&pval))
-								{
-									if(sprite_noalp_1) break;
-									if(!dpix_sp[sprite_pri])
-									{
-										if(!(pval&0xf0)) break;
-										else {dpix_1_sprite(*dsti);*dsti=dval;break;}
-									}
-									if(dpix_sp[sprite_pri][pval>>4](*dsti)) {*dsti=dval;break;}
-								}
-								{tval=*tsrc1;if(tval&0xf0) {if(lp1_noalpha){*dsti=clut[*src1];break;} if(dpix_lp[1][pval>>4](clut[*src1])) {*dsti=dval;break;}}}
-						case 2: if((sprite_pri=sprite[2]&pval))
-								{
-									if(sprite_noalp_2) break;
-									if(!dpix_sp[sprite_pri])
-									{
-										if(!(pval&0xf0)) break;
-										else {dpix_1_sprite(*dsti);*dsti=dval;break;}
-									}
-									if(dpix_sp[sprite_pri][pval>>4](*dsti)) {*dsti=dval;break;}
-								}
-								{tval=*tsrc2;if(tval&0xf0) {if(lp2_noalpha){*dsti=clut[*src2];break;} if(dpix_lp[2][pval>>4](clut[*src2])) {*dsti=dval;break;}}}
-						case 3: if((sprite_pri=sprite[3]&pval))
-								{
-									if(sprite_noalp_3) break;
-									if(!dpix_sp[sprite_pri])
-									{
-										if(!(pval&0xf0)) break;
-										else {dpix_1_sprite(*dsti);*dsti=dval;break;}
-									}
-									if(dpix_sp[sprite_pri][pval>>4](*dsti)) {*dsti=dval;break;}
-								}
-								{tval=*tsrc3;if(tval&0xf0) {if(lp3_noalpha){*dsti=clut[*src3];break;} if(dpix_lp[3][pval>>4](clut[*src3])) {*dsti=dval;break;}}}
-						case 4: if((sprite_pri=sprite[4]&pval))
-								{
-									if(sprite_noalp_4) break;
-									if(!dpix_sp[sprite_pri])
-									{
-										if(!(pval&0xf0)) break;
-										else {dpix_1_sprite(*dsti);*dsti=dval;break;}
-									}
-									if(dpix_sp[sprite_pri][pval>>4](*dsti)) {*dsti=dval;break;}
-								}
-								if(!bgcolor) {if(!(pval&0xf0)) {*dsti=0;break;}}
-								else dpix_bg(bgcolor);
-								*dsti=dval;
-					}
-				}
-
-				if(!(--length)) break;
-				dsti++;
-				dstp++;
-
-				switch(skip_layer_num)
-				{
-					case 0: CULC_PIXMAP_POINTER(0)
-					case 1: CULC_PIXMAP_POINTER(1)
-					case 2: CULC_PIXMAP_POINTER(2)
-					case 3: CULC_PIXMAP_POINTER(3)
-				}
-			}
-
-			i++;
-			if(draw_line_num[i]<0) break;
-			if(draw_line_num[i]==y+1)
-			{
-				dsti0 += yadv;
-				dstp0 += yadv;
-				y++;
-				continue;
-			}
-			else
-			{
-				int dy=(draw_line_num[i]-y)*yadv;
-				dsti0 += dy;
-				dstp0 += dy;
-				y=draw_line_num[i];
+				alpha_pf_cnt++;
+				alpha_pf_idx = L;
 			}
 		}
 	}
+
+	ctx.mode_al0[0][0] = 0;            ctx.mode_al0[0][1] = 0;            ctx.mode_pd[0][0] = 0xff; ctx.mode_pd[0][1] = 0xff;
+	ctx.mode_al0[1][0] = 0;            ctx.mode_al0[1][1] = 0;            ctx.mode_pd[1][0] = 0xff; ctx.mode_pd[1][1] = 0xff;
+	ctx.mode_al0[2][0] = alpha_s_2a_0; ctx.mode_al0[2][1] = alpha_s_2a_0; ctx.mode_pd[2][0] = pdest_2a; ctx.mode_pd[2][1] = pdest_2a;
+	ctx.mode_al0[3][0] = alpha_s_3a_0; ctx.mode_al0[3][1] = alpha_s_3a_0; ctx.mode_pd[3][0] = pdest_3a; ctx.mode_pd[3][1] = pdest_3a;
+	ctx.mode_al0[4][0] = alpha_s_2b_0; ctx.mode_al0[4][1] = alpha_s_2b_0; ctx.mode_pd[4][0] = pdest_2b; ctx.mode_pd[4][1] = pdest_2b;
+	ctx.mode_al0[5][0] = alpha_s_3b_0; ctx.mode_al0[5][1] = alpha_s_3b_0; ctx.mode_pd[5][0] = pdest_3b; ctx.mode_pd[5][1] = pdest_3b;
+	ctx.mode_al0[6][0] = alpha_s_2a_0; ctx.mode_al0[6][1] = alpha_s_2b_0;
+	ctx.mode_pd[6][0]  = (tr_2a == 0) ? pdest_2a : 0xff;
+	ctx.mode_pd[6][1]  = (tr_2b == 1) ? pdest_2b : 0xff;
+	ctx.mode_al0[7][0] = alpha_s_3a_0; ctx.mode_al0[7][1] = alpha_s_3b_0;
+	ctx.mode_pd[7][0]  = (tr_3a == 0) ? pdest_3a : 0xff;
+	ctx.mode_pd[7][1]  = (tr_3b == 1) ? pdest_3b : 0xff;
+
+	while(1)
+	{
+		int zoom_1x1 = 1;
+		int L;
+		for (L = skip_layer_num; L < 4; L++)
+		{
+			const struct f3_line_inf *lt = line_t[L];
+			ctx.src[L]     = lt->src[y];
+			ctx.src_s[L]   = lt->src_s[y];
+			ctx.src_e[L]   = lt->src_e[y];
+			ctx.tsrc[L]    = lt->tsrc[y];
+			ctx.tsrc_s[L]  = lt->tsrc_s[y];
+			ctx.x_count[L] = lt->x_count[y];
+			ctx.x_zoom[L]  = lt->x_zoom[y];
+			if (ctx.x_zoom[L] != 0x10000) zoom_1x1 = 0;
+		}
+
+		if (zoom_1x1)
+		{
+			if (all_noalpha)
+				f3_line_opaque_1x(dsti0, dstp0, xsize, skip_layer_num, &ctx);
+			else if (pf_noalpha)
+				f3_line_spalpha_1x(dsti0, dstp0, xsize, skip_layer_num, &ctx);
+			else if (alpha_pf_cnt == 1 && (alpha_pf_idx - skip_layer_num) <= 1)
+				f3_line_alpha1_1x(dsti0, dstp0, xsize, skip_layer_num, alpha_pf_idx, &ctx);
+			else
+				f3_line_alpha_1x(dsti0, dstp0, xsize, skip_layer_num, &ctx);
+		}
+		else
+		{
+			if (all_noalpha)
+				f3_line_opaque_zm(dsti0, dstp0, xsize, skip_layer_num, &ctx);
+			else
+				f3_line_alpha_zm(dsti0, dstp0, xsize, skip_layer_num, pf_noalpha, &ctx);
+		}
+
+		i++;
+		if(draw_line_num[i]<0) break;
+		if(draw_line_num[i]==y+1)
+		{
+			dsti0 += yadv;
+			dstp0 += yadv;
+			y++;
+			continue;
+		}
+		else
+		{
+			int dy=(draw_line_num[i]-y)*yadv;
+			dsti0 += dy;
+			dstp0 += dy;
+			y=draw_line_num[i];
+		}
+	}
 }
+#undef F3_ALPHA_SPRITE_STEP
+#undef F3_OPAQUE_PF_STEP
+#undef F3_ALPHA_LAYER_STEP
+#undef F3_ALPHA_BG_STEP
 #undef GET_PIXMAP_POINTER
 #undef CULC_PIXMAP_POINTER
-
 /******************************************************************************/
 
 static INLINE void clear_scanlines(struct mame_bitmap *bitmap,int x,int xsize,INT16 *draw_line_num,UINT32 orient)
 {
-	int length;
-
 	int yadv = bitmap->rowpixels;
 	int i=0,y=draw_line_num[0];
 	int ty = y;
+	size_t row_bytes = (size_t)xsize * sizeof(UINT32);
 
 	if (orient & ORIENTATION_FLIP_Y)
 	{
@@ -1672,18 +2121,11 @@ static INLINE void clear_scanlines(struct mame_bitmap *bitmap,int x,int xsize,IN
 
 /*	if (bitmap->depth == 32)*/
 	{
-		UINT32 *dsti0,*dsti;
-		dsti0 = (UINT32 *)bitmap->line[ty] + x;
+		UINT32 *dsti0 = (UINT32 *)bitmap->line[ty] + x;
 
 		while (1)
 		{
-			length=xsize;
-			dsti = dsti0;
-			while (length--)
-			{
-				*dsti = 0;
-				dsti++;
-			}
+			memset(dsti0, 0, row_bytes);
 
 			i++;
 			if(draw_line_num[i]<0) break;
@@ -1713,22 +2155,25 @@ static void visible_tile_check(struct f3_line_inf *line_t,
 	int i,trans_all,tile_index,tile_num;
 	int alpha_type,alpha_mode;
 	int opaque_all;
-	int total_elements;
+	UINT32 total_elements;
+	int pow2_elems;
 
 	if(!(alpha_mode=line_t->alpha_mode[line])) return;
 
-	total_elements=Machine->gfx[1]->total_elements;
+	total_elements=(UINT32)Machine->gfx[1]->total_elements;
+	pow2_elems = ((total_elements & (total_elements - 1)) == 0);
 
 	tile_index=x_index_fx>>16;
-	tile_num=(((line_t->x_zoom[line]*320+(x_index_fx & 0xffff)+0xffff)>>16)+(tile_index%16)+15)/16;
-	tile_index/=16;
+	tile_num=(((line_t->x_zoom[line]*320+(x_index_fx & 0xffff)+0xffff)>>16)+(tile_index&15)+15)>>4;
+	tile_index>>=4;
+	if (tile_num > twidth_mask + 1) tile_num = twidth_mask + 1;
 
 	if (flipscreen)
 	{
-		pf_base=f3_pf_data_n+((31-(y_index/16))<<twidth_mask_bit);
+		pf_base=f3_pf_data_n+((31-(y_index>>4))<<twidth_mask_bit);
 		tile_index=(twidth_mask-tile_index)-tile_num+1;
 	}
-	else pf_base=f3_pf_data_n+((y_index/16)<<twidth_mask_bit);
+	else pf_base=f3_pf_data_n+((y_index>>4)<<twidth_mask_bit);
 
 
 	trans_all=1;
@@ -1737,12 +2182,17 @@ static void visible_tile_check(struct f3_line_inf *line_t,
 	for(i=0;i<tile_num;i++)
 	{
 		UINT32 tile=pf_base[(tile_index)&twidth_mask];
-		if(tile&0xffff)
+		UINT32 code=tile&0xffff;
+		if(code)
 		{
 			trans_all=0;
 			if(opaque_all)
 			{
-				if(tile_opaque_pf[(tile&0xffff)%total_elements]!=1) opaque_all=0;
+				if (pow2_elems)
+					code &= (total_elements - 1);
+				else
+					while (code >= total_elements) code -= total_elements;
+				if(tile_opaque_pf[code]!=1) opaque_all=0;
 			}
 
 			if(alpha_mode==1)
@@ -1949,41 +2399,64 @@ static void get_line_ram_info(struct tilemap *tilemap,int sx,int sy,int pos,data
 	srcbitmap = tilemap_get_pixmap(tilemap);
 	transbitmap = tilemap_get_transparency_bitmap(tilemap);
 
-	y=y_start;
-	while(y!=y_end)
 	{
-		UINT32 x_index_fx;
-		UINT32 y_index;
+		int prev_ytile = -1, prev_xtile = -1, prev_tnum = -1, prev_rmode = -1;
+		UINT8 prev_out_mode = 0;
 
-		if(line_t->alpha_mode[y]!=0)
+		y=y_start;
+		while(y!=y_end)
 		{
-			UINT16 *src_s;
-			UINT8 *tsrc_s;
+			UINT32 x_index_fx;
+			UINT32 y_index;
 
-			x_index_fx = (sx+_x_offset[y]-(10*0x10000)+10*line_t->x_zoom[y])&((width_mask<<16)|0xffff);
-			y_index = ((y_index_fx>>16)+_colscroll[y])&0x1ff;
+			if(line_t->alpha_mode[y]!=0)
+			{
+				UINT16 *src_s;
+				UINT8 *tsrc_s;
+				int ytile, xtile, tnum, rmode;
 
-			/* check tile status */
-			visible_tile_check(line_t,y,x_index_fx,y_index,f3_pf_data_n);
-      
-      if ((pos == 1) && (((f3_line_ram[(0x6200/4) + (y>>1)] >> 4) & 0xf) > 0xb) && (f3_game == EACTION2)) line_t->alpha_mode[y] = 0x22;  /* from shmupmame */
+				x_index_fx = (sx+_x_offset[y]-(10*0x10000)+10*line_t->x_zoom[y])&((width_mask<<16)|0xffff);
+				y_index = ((y_index_fx>>16)+_colscroll[y])&0x1ff;
 
-			/* set pixmap index */
-			line_t->x_count[y]=x_index_fx & 0xffff;
-			line_t->src_s[y]=src_s=(unsigned short *)srcbitmap->line[y_index];
-			line_t->src_e[y]=&src_s[width_mask+1];
-			line_t->src[y]=&src_s[x_index_fx>>16];
+				/* check tile status (reuse result across rows sharing the same tile span) */
+				ytile = (int)(y_index >> 4);
+				xtile = (int)(x_index_fx >> 20);
+				tnum  = (int)((((line_t->x_zoom[y]*320+(x_index_fx & 0xffff)+0xffff)>>16)+((x_index_fx>>16)&15)+15)>>4);
+				if (tnum > twidth_mask + 1) { tnum = twidth_mask + 1; xtile = 0; }
+				rmode = line_t->alpha_mode[y];
+				if (ytile == prev_ytile && xtile == prev_xtile && tnum == prev_tnum && rmode == prev_rmode)
+				{
+					line_t->alpha_mode[y] = prev_out_mode;
+				}
+				else
+				{
+					visible_tile_check(line_t,y,x_index_fx,y_index,f3_pf_data_n);
+					prev_ytile = ytile;
+					prev_xtile = xtile;
+					prev_tnum  = tnum;
+					prev_rmode = rmode;
+					prev_out_mode = line_t->alpha_mode[y];
+				}
 
-			line_t->tsrc_s[y]=tsrc_s=(unsigned char *)transbitmap->line[y_index];
-			line_t->tsrc[y]=&tsrc_s[x_index_fx>>16];
+				if ((pos == 1) && (((f3_line_ram[(0x6200/4) + (y>>1)] >> 4) & 0xf) > 0xb) && (f3_game == EACTION2)) line_t->alpha_mode[y] = 0x22;  /* from shmupmame */
+
+				/* set pixmap index */
+				line_t->x_count[y]=x_index_fx & 0xffff;
+				line_t->src_s[y]=src_s=(unsigned short *)srcbitmap->line[y_index];
+				line_t->src_e[y]=&src_s[width_mask+1];
+				line_t->src[y]=&src_s[x_index_fx>>16];
+
+				line_t->tsrc_s[y]=tsrc_s=(unsigned char *)transbitmap->line[y_index];
+				line_t->tsrc[y]=&tsrc_s[x_index_fx>>16];
+			}
+
+			if(y_zoom==line_t->x_zoom[y])
+				y_index_fx += y_zoom;
+			else
+				y_index_fx += 0x10000;
+
+			y +=y_inc;
 		}
-
-		if(y_zoom==line_t->x_zoom[y])
-			y_index_fx += y_zoom;
-		else
-			y_index_fx += 0x10000;
-
-		y +=y_inc;
 	}
 }
 
@@ -2170,10 +2643,10 @@ deb_loop++;
 			/* set sprite alpha mode */
 			sprite_alpha_check=0;
 			sprite_alpha_all_2a=1;
-			dpix_sp[1]=0;
-			dpix_sp[2]=0;
-			dpix_sp[4]=0;
-			dpix_sp[8]=0;
+			dpix_sp_mode[1]=0;
+			dpix_sp_mode[2]=0;
+			dpix_sp_mode[4]=0;
+			dpix_sp_mode[8]=0;
 			for(i=0;i<4;i++)	/* i = sprite priority offset */
 			{
 				UINT8 sprite_alpha_mode=(sprite_alpha>>(i*2))&3;
@@ -2185,7 +2658,7 @@ deb_loop++;
 						if(f3_alpha_level_2as==0 && f3_alpha_level_2ad==255) sprite_pri_usage&=~sftbit;
 						else
 						{
-							dpix_sp[1<<i]=dpix_n[2];
+							dpix_sp_mode[1<<i]=2;
 							sprite_alpha_check|=sftbit;
 						}
 					}
@@ -2196,7 +2669,7 @@ deb_loop++;
 							if(f3_alpha_level_3as==0 && f3_alpha_level_3ad==255) sprite_pri_usage&=~sftbit;
 							else
 							{
-								dpix_sp[1<<i]=dpix_n[3];
+								dpix_sp_mode[1<<i]=3;
 								sprite_alpha_check|=sftbit;
 								sprite_alpha_all_2a=0;
 							}
@@ -2206,7 +2679,7 @@ deb_loop++;
 							if(f3_alpha_level_3bs==0 && f3_alpha_level_3bd==255) sprite_pri_usage&=~sftbit;
 							else
 							{
-								dpix_sp[1<<i]=dpix_n[5];
+								dpix_sp_mode[1<<i]=5;
 								sprite_alpha_check|=sftbit;
 								sprite_alpha_all_2a=0;
 							}
@@ -2274,10 +2747,10 @@ deb_loop++;
 				if(alpha_mode[2]>1) alpha_mode[2]=1;
 				if(alpha_mode[3]>1) alpha_mode[3]=1;
 				sprite_alpha_check=0;
-				dpix_sp[1]=0;
-				dpix_sp[2]=0;
-				dpix_sp[4]=0;
-				dpix_sp[8]=0;
+				dpix_sp_mode[1]=0;
+				dpix_sp_mode[2]=0;
+				dpix_sp_mode[4]=0;
+				dpix_sp_mode[8]=0;
 			}
 			else
 			{
@@ -2297,10 +2770,10 @@ deb_loop++;
 						if(alpha_mode[2]>1) alpha_mode[2]=1;
 						if(alpha_mode[3]>1) alpha_mode[3]=1;
 						sprite_alpha_check=0;
-						dpix_sp[1]=0;
-						dpix_sp[2]=0;
-						dpix_sp[4]=0;
-						dpix_sp[8]=0;
+						dpix_sp_mode[1]=0;
+						dpix_sp_mode[2]=0;
+						dpix_sp_mode[4]=0;
+						dpix_sp_mode[8]=0;
 					}
 				}
 			}
@@ -2308,10 +2781,10 @@ deb_loop++;
 		else
 		{
 			sprite_alpha_check=0;
-			dpix_sp[1]=0;
-			dpix_sp[2]=0;
-			dpix_sp[4]=0;
-			dpix_sp[8]=0;
+			dpix_sp_mode[1]=0;
+			dpix_sp_mode[2]=0;
+			dpix_sp_mode[4]=0;
+			dpix_sp_mode[8]=0;
 		}
 
 
@@ -2421,7 +2894,7 @@ deb_loop++;
 			if(alpha_mode[pos]>1)
 			{
 				int alpha_type=(((alpha_mode_flag[pos]>>4)&3)-1)*2;
-				dpix_lp[i]=dpix_n[alpha_mode[pos]+alpha_type];
+				dpix_lp_mode[i]=(UINT8)(alpha_mode[pos]+alpha_type);
 				alpha=1;
 			}
 			else
@@ -2429,8 +2902,8 @@ deb_loop++;
 #if DEBUG_F3
 				if(!alpha_mode[pos]) usrintf_showmessage("layer priority error");
 #endif	/*DEBUG_F3*/
-				if(alpha) dpix_lp[i]=dpix_n[1];
-				else	  dpix_lp[i]=dpix_n[0];
+				if(alpha) dpix_lp_mode[i]=1;
+				else	  dpix_lp_mode[i]=0;
 			}
 		}
 		if(sprite[4]&sprite_alpha_check) alpha=1;
@@ -2524,50 +2997,53 @@ static void f3_update_pivot_layer(void)
 
 static void f3_draw_vram_layer(struct mame_bitmap *bitmap,const struct rectangle *cliprect)
 {
-	int offs,mx,my,tile,color,fx,fy,sx,sy;
+	int w_idx,sx,sy;
+	int cmin_x = cliprect->min_x, cmax_x = cliprect->max_x;
+	int cmin_y = cliprect->min_y, cmax_y = cliprect->max_y;
+	const struct GfxElement *gfx0 = Machine->gfx[0];
 
 	sx=(f3_control_1[2]>>16)+5;
 	sy=f3_control_1[2]&0xffff;
 
-   	for (offs = 0; offs < 0x2000 ;offs += 2)
+	for (w_idx = 0; w_idx < 0x800; w_idx++)
 	{
-		mx = (offs%128)/2;
-		my = offs/128;
+		UINT32 word = videoram32[w_idx];
+		int half;
 
-		if (offs&2)
-        	tile = videoram32[offs>>2]&0xffff;
-		else
-			tile = videoram32[offs>>2]>>16;
+		if (!(word & 0x00ff00ff)) continue;
 
-        /* Transparency hack, 6010 for PB2, 1205 for PB3 */
-		if (tile==0x6010 || tile==0x1205 || tile==0x12be) continue;
-		if (f3_game==RECALH && tile==0x12be) continue;
+		for (half = 0; half < 2; half++)
+		{
+			int tile = half ? (int)(word & 0xffff) : (int)(word >> 16);
+			int offs, mx, my, color, fx, fy, px, py;
 
-        color = (tile>>9) &0x3f;
-		fx = tile&0x0100;
-		fy = tile&0x8000;
+			if (!(tile & 0xff)) continue;
+			/* Transparency hack, 6010 for PB2, 1205 for PB3 */
+			if (tile==0x6010 || tile==0x1205 || tile==0x12be) continue;
 
-        tile&=0xff;
-        if (!tile) continue;
+			offs = (w_idx << 2) | (half << 1);
+			mx = (offs & 127) >> 1;
+			my = offs >> 7;
+			color = (tile>>9) & 0x3f;
+			fx = tile & 0x0100;
+			fy = tile & 0x8000;
+			tile &= 0xff;
 
-		/* Graphics flip */
-		if (flipscreen) {
-			if (fx) fx=0; else fx=1;
-			if (fy) fy=0; else fy=1;
-			drawgfx(bitmap,Machine->gfx[0],
-					tile,
-					color,
-					fx,fy,
-					504+17-(((8*mx)+sx)&0x1ff),504-(((8*my)+sy)&0x1ff),
-					cliprect,TRANSPARENCY_PEN,0);
+			if (flipscreen)
+			{
+				px = 504+17-(((8*mx)+sx)&0x1ff);
+				py = 504-(((8*my)+sy)&0x1ff);
+				if (px + 7 < cmin_x || px > cmax_x || py + 7 < cmin_y || py > cmax_y) continue;
+				drawgfx(bitmap,gfx0,tile,color,!fx,!fy,px,py,cliprect,TRANSPARENCY_PEN,0);
+			}
+			else
+			{
+				px = ((8*mx)+sx)&0x1ff;
+				py = ((8*my)+sy)&0x1ff;
+				if (px + 7 < cmin_x || px > cmax_x || py + 7 < cmin_y || py > cmax_y) continue;
+				drawgfx(bitmap,gfx0,tile,color,fx,fy,px,py,cliprect,TRANSPARENCY_PEN,0);
+			}
 		}
-		else
-	        drawgfx(bitmap,Machine->gfx[0],
-					tile,
-					color,
-					fx,fy,
-					((8*mx)+sx)&0x1ff,((8*my)+sy)&0x1ff,
-					cliprect,TRANSPARENCY_PEN,0);
 	}
 }
 
@@ -2606,153 +3082,106 @@ static INLINE void f3_drawgfx( struct mame_bitmap *dest_bmp,const struct GfxElem
 		const struct rectangle *clip,
 		UINT8 pri_dst)
 {
-	struct rectangle myclip;
+	int cmin_x = 0, cmax_x = dest_bmp->width - 1;
+	int cmin_y = 0, cmax_y = dest_bmp->height - 1;
+	int ex = sx + 16;
+	int ey = sy + 16;
 
-	pri_dst=1<<pri_dst;
-
-	/* KW 991012 -- Added code to force clip to bitmap boundary */
-	if(clip)
+	if (clip)
 	{
-		myclip.min_x = clip->min_x;
-		myclip.max_x = clip->max_x;
-		myclip.min_y = clip->min_y;
-		myclip.max_y = clip->max_y;
-
-		if (myclip.min_x < 0) myclip.min_x = 0;
-		if (myclip.max_x >= dest_bmp->width) myclip.max_x = dest_bmp->width-1;
-		if (myclip.min_y < 0) myclip.min_y = 0;
-		if (myclip.max_y >= dest_bmp->height) myclip.max_y = dest_bmp->height-1;
-
-		clip=&myclip;
+		if (clip->min_x > cmin_x) cmin_x = clip->min_x;
+		if (clip->max_x < cmax_x) cmax_x = clip->max_x;
+		if (clip->min_y > cmin_y) cmin_y = clip->min_y;
+		if (clip->max_y < cmax_y) cmax_y = clip->max_y;
 	}
 
+	if (ex <= cmin_x || sx > cmax_x || ey <= cmin_y || sy > cmax_y) return;
 
 	if( gfx && gfx->colortable )
 	{
-		const pen_t *pal = &gfx->colortable[gfx->color_granularity * (color % gfx->total_colors)]; /* ASG 980209 */
-/*		int palBase = &gfx->colortable[gfx->color_granularity * (color % gfx->total_colors)] - Machine->remapped_colortable;*/
-		int source_base = (code % gfx->total_elements) * 16;
+		unsigned int tot_col = (unsigned int)gfx->total_colors;
+		unsigned int tot_elem = (unsigned int)gfx->total_elements;
+		unsigned int col_idx = ((tot_col & (tot_col - 1)) == 0) ? (color & (tot_col - 1)) : (color % tot_col);
+		unsigned int c_idx = code;
+		const pen_t *pal = &gfx->colortable[gfx->color_granularity * col_idx];
+		int dx = 1, dy = 1;
+		int x_index_base = 0, y_index = 0;
 
+		pri_dst = 1 << pri_dst;
+		if ((tot_elem & (tot_elem - 1)) == 0)
+			c_idx &= (tot_elem - 1);
+		else if (c_idx >= tot_elem)
 		{
-			/* compute sprite increment per screen pixel */
-			int dx = 1;
-			int dy = 1;
+			if (c_idx < tot_elem * 2) c_idx -= tot_elem;
+			else c_idx %= tot_elem;
+		}
 
-			int ex = sx+16;
-			int ey = sy+16;
+		if (flipx) { x_index_base = 15; dx = -1; }
+		if (flipy) { y_index = 15; dy = -1; }
 
-			int x_index_base;
-			int y_index;
+		if (sx < cmin_x) { int pixels = cmin_x - sx; sx = cmin_x; x_index_base += pixels * dx; }
+		if (sy < cmin_y) { int pixels = cmin_y - sy; sy = cmin_y; y_index += pixels * dy; }
+		if (ex > cmax_x + 1) ex = cmax_x + 1;
+		if (ey > cmax_y + 1) ey = cmax_y + 1;
 
-			if( flipx )
+		if (ex > sx && ey > sy)
+		{
+			int y = ey - sy;
+			int x = (ex - sx - 1) | (tile_opaque_sp[c_idx] << 4);
+			UINT8 *source0 = gfx->gfxdata + ((c_idx << 4) + y_index) * 16 + x_index_base;
+			UINT32 *dest0 = (UINT32 *)dest_bmp->line[sy] + sx;
+			UINT8 *pri0 = (UINT8 *)pri_alp_bitmap->line[sy] + sx;
+			int yadv = dest_bmp->rowpixels;
+			dy = dy * 16;
+			while (1)
 			{
-				x_index_base = 15;
-				dx = -1;
-			}
-			else
-			{
-				x_index_base = 0;
-			}
+				UINT8 *source = source0;
+				UINT32 *dest = dest0;
+				UINT8 *pri = pri0;
 
-			if( flipy )
-			{
-				y_index = 15;
-				dy = -1;
-			}
-			else
-			{
-				y_index = 0;
-			}
-
-			if( clip )
-			{
-				if( sx < clip->min_x)
-				{ /* clip left */
-					int pixels = clip->min_x-sx;
-					sx += pixels;
-					x_index_base += pixels*dx;
-				}
-				if( sy < clip->min_y )
-				{ /* clip top */
-					int pixels = clip->min_y-sy;
-					sy += pixels;
-					y_index += pixels*dy;
-				}
-				/* NS 980211 - fixed incorrect clipping */
-				if( ex > clip->max_x+1 )
-				{ /* clip right */
-					int pixels = ex-clip->max_x-1;
-					ex -= pixels;
-				}
-				if( ey > clip->max_y+1 )
-				{ /* clip bottom */
-					int pixels = ey-clip->max_y-1;
-					ey -= pixels;
-				}
-			}
-
-			if( ex>sx && ey>sy)
-			{ /* skip if inner loop doesn't draw anything */
-/*				if (dest_bmp->depth == 32)*/
+				switch (x)
 				{
-					int y=ey-sy;
-					int x=(ex-sx-1)|(tile_opaque_sp[code % gfx->total_elements]<<4);
-					UINT8 *source0 = gfx->gfxdata + (source_base+y_index) * 16 + x_index_base;
-					UINT32 *dest0 = (UINT32 *)dest_bmp->line[sy]+sx;
-					UINT8 *pri0 = (UINT8 *)pri_alp_bitmap->line[sy]+sx;
-					int yadv = dest_bmp->rowpixels;
-					dy=dy*16;
-					while(1)
-					{
-						UINT8 *source = source0;
-						UINT32 *dest = dest0;
-						UINT8 *pri = pri0;
+					int c;
+					UINT8 p;
+					case 31: PSET_O NEXT_P
+					case 30: PSET_O NEXT_P
+					case 29: PSET_O NEXT_P
+					case 28: PSET_O NEXT_P
+					case 27: PSET_O NEXT_P
+					case 26: PSET_O NEXT_P
+					case 25: PSET_O NEXT_P
+					case 24: PSET_O NEXT_P
+					case 23: PSET_O NEXT_P
+					case 22: PSET_O NEXT_P
+					case 21: PSET_O NEXT_P
+					case 20: PSET_O NEXT_P
+					case 19: PSET_O NEXT_P
+					case 18: PSET_O NEXT_P
+					case 17: PSET_O NEXT_P
+					case 16: PSET_O break;
 
-						switch(x)
-						{
-							int c;
-							UINT8 p;
-							case 31: PSET_O NEXT_P
-							case 30: PSET_O NEXT_P
-							case 29: PSET_O NEXT_P
-							case 28: PSET_O NEXT_P
-							case 27: PSET_O NEXT_P
-							case 26: PSET_O NEXT_P
-							case 25: PSET_O NEXT_P
-							case 24: PSET_O NEXT_P
-							case 23: PSET_O NEXT_P
-							case 22: PSET_O NEXT_P
-							case 21: PSET_O NEXT_P
-							case 20: PSET_O NEXT_P
-							case 19: PSET_O NEXT_P
-							case 18: PSET_O NEXT_P
-							case 17: PSET_O NEXT_P
-							case 16: PSET_O break;
-
-							case 15: PSET_T NEXT_P
-							case 14: PSET_T NEXT_P
-							case 13: PSET_T NEXT_P
-							case 12: PSET_T NEXT_P
-							case 11: PSET_T NEXT_P
-							case 10: PSET_T NEXT_P
-							case  9: PSET_T NEXT_P
-							case  8: PSET_T NEXT_P
-							case  7: PSET_T NEXT_P
-							case  6: PSET_T NEXT_P
-							case  5: PSET_T NEXT_P
-							case  4: PSET_T NEXT_P
-							case  3: PSET_T NEXT_P
-							case  2: PSET_T NEXT_P
-							case  1: PSET_T NEXT_P
-							case  0: PSET_T
-						}
-
-						if(!(--y)) break;
-						source0 += dy;
-						dest0+=yadv;
-						pri0+=yadv;
-					}
+					case 15: PSET_T NEXT_P
+					case 14: PSET_T NEXT_P
+					case 13: PSET_T NEXT_P
+					case 12: PSET_T NEXT_P
+					case 11: PSET_T NEXT_P
+					case 10: PSET_T NEXT_P
+					case  9: PSET_T NEXT_P
+					case  8: PSET_T NEXT_P
+					case  7: PSET_T NEXT_P
+					case  6: PSET_T NEXT_P
+					case  5: PSET_T NEXT_P
+					case  4: PSET_T NEXT_P
+					case  3: PSET_T NEXT_P
+					case  2: PSET_T NEXT_P
+					case  1: PSET_T NEXT_P
+					case  0: PSET_T
 				}
+
+				if (!(--y)) break;
+				source0 += dy;
+				dest0 += yadv;
+				pri0 += yadv;
 			}
 		}
 	}
@@ -2771,120 +3200,79 @@ static INLINE void f3_drawgfxzoom( struct mame_bitmap *dest_bmp,const struct Gfx
 		int scalex, int scaley,
 		UINT8 pri_dst)
 {
-	struct rectangle myclip;
+	int cmin_x = 0, cmax_x = dest_bmp->width - 1;
+	int cmin_y = 0, cmax_y = dest_bmp->height - 1;
+	int ex, ey;
 
-	pri_dst=1<<pri_dst;
+	if (scalex <= 0 || scaley <= 0) return;
 
-	/* KW 991012 -- Added code to force clip to bitmap boundary */
-	if(clip)
+	if (clip)
 	{
-		myclip.min_x = clip->min_x;
-		myclip.max_x = clip->max_x;
-		myclip.min_y = clip->min_y;
-		myclip.max_y = clip->max_y;
-
-		if (myclip.min_x < 0) myclip.min_x = 0;
-		if (myclip.max_x >= dest_bmp->width) myclip.max_x = dest_bmp->width-1;
-		if (myclip.min_y < 0) myclip.min_y = 0;
-		if (myclip.max_y >= dest_bmp->height) myclip.max_y = dest_bmp->height-1;
-
-		clip=&myclip;
+		if (clip->min_x > cmin_x) cmin_x = clip->min_x;
+		if (clip->max_x < cmax_x) cmax_x = clip->max_x;
+		if (clip->min_y > cmin_y) cmin_y = clip->min_y;
+		if (clip->max_y < cmax_y) cmax_y = clip->max_y;
 	}
 
+	ex = sx + scalex;
+	ey = sy + scaley;
+	if (ex <= cmin_x || sx > cmax_x || ey <= cmin_y || sy > cmax_y) return;
 
-	if( gfx && gfx->colortable )
+	if (gfx && gfx->colortable)
 	{
-		const pen_t *pal = &gfx->colortable[gfx->color_granularity * (color % gfx->total_colors)]; /* ASG 980209 */
-/*		int palBase = &gfx->colortable[gfx->color_granularity * (color % gfx->total_colors)] - Machine->remapped_colortable;*/
-		int source_base = (code % gfx->total_elements) * 16;
+		unsigned int tot_col = (unsigned int)gfx->total_colors;
+		unsigned int tot_elem = (unsigned int)gfx->total_elements;
+		unsigned int col_idx = ((tot_col & (tot_col - 1)) == 0) ? (color & (tot_col - 1)) : (color % tot_col);
+		unsigned int c_idx = code;
+		const pen_t *pal = &gfx->colortable[gfx->color_granularity * col_idx];
+		int dx = (scalex < 512) ? f3_inv16[scalex] : ((16 << 16) / scalex);
+		int dy = (scaley < 512) ? f3_inv16[scaley] : ((16 << 16) / scaley);
+		int x_index_base = 0, y_index = 0;
+		const UINT8 *gfx_base;
 
+		pri_dst = 1 << pri_dst;
+		if ((tot_elem & (tot_elem - 1)) == 0)
+			c_idx &= (tot_elem - 1);
+		else if (c_idx >= tot_elem)
 		{
-			/* compute sprite increment per screen pixel */
-			int dx = (16<<16)/scalex;
-			int dy = (16<<16)/scaley;
+			if (c_idx < tot_elem * 2) c_idx -= tot_elem;
+			else c_idx %= tot_elem;
+		}
+		gfx_base = gfx->gfxdata + (c_idx << 8);
 
-			int ex = sx+scalex;
-			int ey = sy+scaley;
+		if (flipx) { x_index_base = (scalex - 1) * dx; dx = -dx; }
+		if (flipy) { y_index = (scaley - 1) * dy; dy = -dy; }
 
-			int x_index_base;
-			int y_index;
+		if (sx < cmin_x) { int pixels = cmin_x - sx; sx = cmin_x; x_index_base += pixels * dx; }
+		if (sy < cmin_y) { int pixels = cmin_y - sy; sy = cmin_y; y_index += pixels * dy; }
+		if (ex > cmax_x + 1) ex = cmax_x + 1;
+		if (ey > cmax_y + 1) ey = cmax_y + 1;
 
-			if( flipx )
+		if (ex > sx && ey > sy)
+		{
+			int y;
+			for (y = sy; y < ey; y++)
 			{
-				x_index_base = (scalex-1)*dx;
-				dx = -dx;
-			}
-			else
-			{
-				x_index_base = 0;
-			}
+				const UINT8 *source = gfx_base + ((y_index >> 16) << 4);
+				UINT32 *dest = (UINT32 *)dest_bmp->line[y];
+				UINT8 *pri = pri_alp_bitmap->line[y];
+				int x, x_index = x_index_base;
 
-			if( flipy )
-			{
-				y_index = (scaley-1)*dy;
-				dy = -dy;
-			}
-			else
-			{
-				y_index = 0;
-			}
-
-			if( clip )
-			{
-				if( sx < clip->min_x)
-				{ /* clip left */
-					int pixels = clip->min_x-sx;
-					sx += pixels;
-					x_index_base += pixels*dx;
-				}
-				if( sy < clip->min_y )
-				{ /* clip top */
-					int pixels = clip->min_y-sy;
-					sy += pixels;
-					y_index += pixels*dy;
-				}
-				/* NS 980211 - fixed incorrect clipping */
-				if( ex > clip->max_x+1 )
-				{ /* clip right */
-					int pixels = ex-clip->max_x-1;
-					ex -= pixels;
-				}
-				if( ey > clip->max_y+1 )
-				{ /* clip bottom */
-					int pixels = ey-clip->max_y-1;
-					ey -= pixels;
-				}
-			}
-
-			if( ex>sx )
-			{ /* skip if inner loop doesn't draw anything */
-/*				if (dest_bmp->depth == 32)*/
+				for (x = sx; x < ex; x++)
 				{
-					int y;
-					for( y=sy; y<ey; y++ )
+					int c = source[x_index >> 16];
+					if (c)
 					{
-						UINT8 *source = gfx->gfxdata + (source_base+(y_index>>16)) * 16;
-						UINT32 *dest = (UINT32 *)dest_bmp->line[y];
-						UINT8 *pri = pri_alp_bitmap->line[y];
-
-						int x, x_index = x_index_base;
-						for( x=sx; x<ex; x++ )
+						UINT8 p = pri[x];
+						if (p == 0 || p == 0xff)
 						{
-							int c = source[x_index>>16];
-							if(c)
-							{
-								UINT8 p=pri[x];
-								if (p == 0 || p == 0xff)
-								{
-									dest[x] = pal[c];
-									pri[x] = pri_dst;
-								}
-							}
-							x_index += dx;
+							dest[x] = pal[c];
+							pri[x] = pri_dst;
 						}
-						y_index += dy;
 					}
+					x_index += dx;
 				}
+				y_index += dy;
 			}
 		}
 	}
