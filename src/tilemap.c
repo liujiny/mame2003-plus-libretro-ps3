@@ -2267,41 +2267,51 @@ profiler_mark(PROFILER_TILEMAP_DRAW);
 	 			/* count consecutive columns scrolled by the same amount */
 				if( scrolly != TILE_LINE_DISABLED )
 				{
-					while( col + cons < cols &&	colscroll[col + cons] == scrolly ) cons++;
+					int l0, r0, l1, r1;
+					while( col + cons < cols && colscroll[col + cons] == scrolly ) cons++;
 
-					if( scrolly < 0 )
+					l0 = col * colwidth + scrollx;
+					r0 = (col + cons) * colwidth + scrollx;
+					if (l0 < left) l0 = left;
+					if (r0 > right) r0 = right;
+
+					l1 = col * colwidth + scrollx - tilemap->cached_width;
+					r1 = (col + cons) * colwidth + scrollx - tilemap->cached_width;
+					if (l1 < left) l1 = left;
+					if (r1 > right) r1 = right;
+
+					if (l0 < r0 || l1 < r1)
 					{
-						scrolly = tilemap->cached_height - (-scrolly) % tilemap->cached_height;
-					}
-					else
-					{
-						scrolly %= tilemap->cached_height;
-					}
+						if( scrolly < 0 )
+							scrolly = tilemap->cached_height - (-scrolly) % tilemap->cached_height;
+						else
+							scrolly %= tilemap->cached_height;
 
-					blit.clip_left = col * colwidth + scrollx;
-					if (blit.clip_left < left) blit.clip_left = left;
-					blit.clip_right = (col + cons) * colwidth + scrollx;
-					if (blit.clip_right > right) blit.clip_right = right;
+						if (l0 < r0)
+						{
+							blit.clip_left = l0;
+							blit.clip_right = r0;
+							for(
+								ypos = scrolly - tilemap->cached_height;
+								ypos < blit.clip_bottom;
+								ypos += tilemap->cached_height )
+							{
+								drawfunc( tilemap, scrollx, ypos, mask, value );
+							}
+						}
 
-					for(
-						ypos = scrolly - tilemap->cached_height;
-						ypos < blit.clip_bottom;
-						ypos += tilemap->cached_height )
-					{
-						drawfunc( tilemap, scrollx, ypos, mask, value );
-					}
-
-					blit.clip_left = col * colwidth + scrollx - tilemap->cached_width;
-					if (blit.clip_left < left) blit.clip_left = left;
-					blit.clip_right = (col + cons) * colwidth + scrollx - tilemap->cached_width;
-					if (blit.clip_right > right) blit.clip_right = right;
-
-					for(
-						ypos = scrolly - tilemap->cached_height;
-						ypos < blit.clip_bottom;
-						ypos += tilemap->cached_height )
-					{
-						drawfunc( tilemap, scrollx - tilemap->cached_width, ypos, mask, value );
+						if (l1 < r1)
+						{
+							blit.clip_left = l1;
+							blit.clip_right = r1;
+							for(
+								ypos = scrolly - tilemap->cached_height;
+								ypos < blit.clip_bottom;
+								ypos += tilemap->cached_height )
+							{
+								drawfunc( tilemap, scrollx - tilemap->cached_width, ypos, mask, value );
+							}
+						}
 					}
 				}
 				col += cons;
@@ -2309,9 +2319,9 @@ profiler_mark(PROFILER_TILEMAP_DRAW);
 		}
 		else if( cols == 1 )
 		{ /* scrolling rows + vertical scroll */
-			int row = 0;
 			int rowheight = tilemap->cached_height / rows;
 			int scrolly = colscroll[0];
+			int pass;
 			if( scrolly < 0 )
 			{
 				scrolly = tilemap->cached_height - (-scrolly) % tilemap->cached_height;
@@ -2322,46 +2332,52 @@ profiler_mark(PROFILER_TILEMAP_DRAW);
 			}
 			blit.clip_left = left;
 			blit.clip_right = right;
-			while( row < rows )
+
+			/* Visit only rowscroll bands that actually intersect [top, bottom) */
+			for (pass = 0; pass < 2; pass++)
 			{
-				int cons = 1;
-				int scrollx = rowscroll[row];
-				/* count consecutive rows scrolled by the same amount */
-				if( scrollx != TILE_LINE_DISABLED )
+				int y_off = pass ? (scrolly - tilemap->cached_height) : scrolly;
+				int r_start;
+				int r_end;
+				int row;
+
+				if (bottom <= y_off) continue;
+				r_start = (top > y_off) ? ((top - y_off) / rowheight) : 0;
+				r_end   = (bottom - y_off + rowheight - 1) / rowheight;
+				if (r_end > rows) r_end = rows;
+
+				row = r_start;
+				while (row < r_end)
 				{
-					while( row + cons < rows &&	rowscroll[row + cons] == scrollx ) cons++;
-					if( scrollx < 0)
+					int cons = 1;
+					int scrollx = rowscroll[row];
+					if (scrollx != TILE_LINE_DISABLED)
 					{
-						scrollx = tilemap->cached_width - (-scrollx) % tilemap->cached_width;
+						int ctop, cbot;
+						while (row + cons < r_end && rowscroll[row + cons] == scrollx) cons++;
+						ctop = row * rowheight + y_off;
+						cbot = (row + cons) * rowheight + y_off;
+						if (ctop < top) ctop = top;
+						if (cbot > bottom) cbot = bottom;
+						if (ctop < cbot)
+						{
+							if (scrollx < 0)
+								scrollx = tilemap->cached_width - (-scrollx) % tilemap->cached_width;
+							else
+								scrollx %= tilemap->cached_width;
+							blit.clip_top = ctop;
+							blit.clip_bottom = cbot;
+							for (
+								xpos = scrollx - tilemap->cached_width;
+								xpos < blit.clip_right;
+								xpos += tilemap->cached_width )
+							{
+								drawfunc( tilemap, xpos, y_off, mask, value );
+							}
+						}
 					}
-					else
-					{
-						scrollx %= tilemap->cached_width;
-					}
-					blit.clip_top = row * rowheight + scrolly;
-					if (blit.clip_top < top) blit.clip_top = top;
-					blit.clip_bottom = (row + cons) * rowheight + scrolly;
-					if (blit.clip_bottom > bottom) blit.clip_bottom = bottom;
-					for(
-						xpos = scrollx - tilemap->cached_width;
-						xpos < blit.clip_right;
-						xpos += tilemap->cached_width )
-					{
-						drawfunc( tilemap, xpos, scrolly, mask, value );
-					}
-					blit.clip_top = row * rowheight + scrolly - tilemap->cached_height;
-					if (blit.clip_top < top) blit.clip_top = top;
-					blit.clip_bottom = (row + cons) * rowheight + scrolly - tilemap->cached_height;
-					if (blit.clip_bottom > bottom) blit.clip_bottom = bottom;
-					for(
-						xpos = scrollx - tilemap->cached_width;
-						xpos < blit.clip_right;
-						xpos += tilemap->cached_width )
-					{
-						drawfunc( tilemap, xpos, scrolly - tilemap->cached_height, mask, value );
-					}
+					row += cons;
 				}
-				row += cons;
 			}
 		}
 	}
