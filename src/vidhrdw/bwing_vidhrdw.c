@@ -168,7 +168,8 @@ WRITE_HANDLER( bwing_paletteram_w )
 	tile_info.tile_number = (CODE); \
 	tile_info.pen_data = GFX->gfxdata + (CODE) * GFX->char_modulo; \
 	tile_info.pal_data = &GFX->colortable[(COLOR) << 3]; \
-	tile_info.pen_usage = GFX->pen_usage[(CODE)]; }
+	tile_info.pen_usage = GFX->pen_usage[(CODE)]; \
+	tile_info.flags = (GFX->flags & GFX_PACKED) ? TILE_4BPP : 0; }
 
 static INLINE void get_fgtileinfo(int i)
 {
