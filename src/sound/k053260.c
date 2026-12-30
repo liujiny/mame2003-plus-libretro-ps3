@@ -14,14 +14,14 @@
 #define BASE_SHIFT	16
 
 struct K053260_channel_def {
-	unsigned long		rate;
-	unsigned long		size;
-	unsigned long		start;
-	unsigned long		bank;
-	unsigned long		volume;
+	UINT32				rate;
+	UINT32				size;
+	UINT32				start;
+	UINT32				bank;
+	UINT32				volume;
 	int					play;
-	unsigned long		pan;
-	unsigned long		pos;
+	UINT32				pan;
+	UINT32				pos;
 	int					loop;
 	int					ppcm; /* packed PCM ( 4 bit signed ) */
 	int					ppcm_data;
@@ -33,7 +33,7 @@ struct K053260_chip_def {
 	int								regs[0x30];
 	unsigned char					*rom;
 	int								rom_size;
-	unsigned long					*delta_table;
+	UINT32							*delta_table;
 	struct K053260_channel_def		channels[4];
 };
 
@@ -46,7 +46,7 @@ static void InitDeltaTable( int chip ) {
 	int		i;
 	double	base = ( double )Machine->sample_rate;
 	double	max = (double)( intf->clock[chip] ); /* Hz */
-	unsigned long val;
+	UINT32 val;
 
 	for( i = 0; i < 0x1000; i++ ) {
 		double v = ( double )( 0x1000 - i );
@@ -55,7 +55,7 @@ static void InitDeltaTable( int chip ) {
 
 		if ( target && base ) {
 			target = fixed / ( base / target );
-			val = ( unsigned long )target;
+			val = ( UINT32 )target;
 			if ( val == 0 )
 				val = 1;
 		} else
@@ -91,7 +91,7 @@ void K053260_update( int param, INT16 **buffer, int length ) {
 
 	int i, j, lvol[4], rvol[4], play[4], loop[4], ppcm_data[4], ppcm[4];
 	unsigned char *rom[4];
-	unsigned long delta[4], end[4], pos[4];
+	UINT32 delta[4], end[4], pos[4];
 	int dataL, dataR;
 	signed char d;
 	struct K053260_chip_def *ic = &K053260_chip[param];
@@ -215,7 +215,7 @@ int K053260_sh_start(const struct MachineSound *msound) {
 		for ( i = 0; i < 0x30; i++ )
 			ic->regs[i] = 0;
 
-		ic->delta_table = ( unsigned long * )malloc( 0x1000 * sizeof( unsigned long ) );
+		ic->delta_table = ( UINT32 * )malloc( 0x1000 * sizeof( UINT32 ) );
 
 		if ( ic->delta_table == 0 )
 			return -1;
@@ -235,6 +235,20 @@ int K053260_sh_start(const struct MachineSound *msound) {
 	}
 
     return 0;
+}
+
+void K053260_sh_reset( void ) {
+	int ics, i;
+
+	if ( K053260_chip && intf ) {
+		for ( ics = 0; ics < intf->num; ics++ ) {
+			struct K053260_chip_def *ic = &K053260_chip[ics];
+			ic->mode = 0;
+			K053260_reset( ics );
+			for ( i = 0; i < 0x30; i++ )
+				ic->regs[i] = 0;
+		}
+	}
 }
 
 void K053260_sh_stop( void ) {
@@ -275,7 +289,7 @@ static INLINE void check_bounds( int chip, int channel ) {
 
 		ic->channels[channel].size = ic->rom_size - channel_start;
 	}
-	log_cb(RETRO_LOG_DEBUG, LOGPRE "K053260: Sample Start = %06x, Sample End = %06x, Sample rate = %04lx, PPCM = %s\n", channel_start, channel_end, ic->channels[channel].rate, ic->channels[channel].ppcm ? "yes" : "no" );
+	log_cb(RETRO_LOG_DEBUG, LOGPRE "K053260: Sample Start = %06x, Sample End = %06x, Sample rate = %04x, PPCM = %s\n", channel_start, channel_end, (unsigned)ic->channels[channel].rate, ic->channels[channel].ppcm ? "yes" : "no" );
 }
 
 void K053260_write( int chip, offs_t offset, data8_t data )

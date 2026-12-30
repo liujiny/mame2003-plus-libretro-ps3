@@ -19,6 +19,7 @@ struct K053260_interface {
 
 int K053260_sh_start( const struct MachineSound *msound );
 void K053260_sh_stop( void );
+void K053260_sh_reset( void );
 
 WRITE_HANDLER( K053260_0_w );
 WRITE_HANDLER( K053260_1_w );

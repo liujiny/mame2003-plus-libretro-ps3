@@ -917,7 +917,7 @@ struct snd_interface sndintf[] =
 		K053260_sh_start,
 		K053260_sh_stop,
 		0,
-		0
+		K053260_sh_reset
 	},
 #endif
 #if (HAS_K054539)
