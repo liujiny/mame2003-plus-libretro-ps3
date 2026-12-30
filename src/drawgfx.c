@@ -1,6 +1,9 @@
 #ifndef DECLARE
 
 #include "driver.h"
+#if defined(__PS3__) && defined(__PSL1GHT__) && !defined(MAME2003_TEST_PACKED_GFX)
+#include <ppu-lv2.h>
+#endif
 
 
 #ifdef MSB_FIRST
@@ -428,6 +431,28 @@ static int decodegfx_staged(struct GfxElement *gfx, const UINT8 *src, const stru
 }
 
 
+#if defined(__PS3__) && !defined(MAME2003_TEST_PACKED_GFX)
+static int ps3_should_pack_4bpp(const struct GfxElement *gfx, const struct GfxLayout *gl)
+{
+	uint64_t unpacked_bytes;
+	if (gl->planes > 4 || (gfx->width & 1))
+		return 0;
+	unpacked_bytes = (uint64_t)(size_t)gfx->total_elements * (uint64_t)gfx->width * (uint64_t)gfx->height;
+	if (unpacked_bytes >= (32ULL << 20))
+		return 1;
+#if defined(__PSL1GHT__)
+	if (unpacked_bytes >= (8ULL << 20))
+	{
+		struct { uint32_t total; uint32_t avail; } mi = { 0, 0 };
+		lv2syscall1(352, (uint64_t)(uintptr_t)&mi);
+		if (mi.avail != 0 && (uint64_t)mi.avail < unpacked_bytes + (32ULL << 20))
+			return 1;
+	}
+#endif
+	return 0;
+}
+#endif
+
 struct GfxElement *decodegfx(const UINT8 *src,const struct GfxLayout *gl)
 {
 	int c;
@@ -464,11 +489,14 @@ struct GfxElement *decodegfx(const UINT8 *src,const struct GfxLayout *gl)
 	}
 	else
 	{
-#if defined(__PS3__) || defined(MAME2003_TEST_PACKED_GFX)
-		/* PS3: keep 4bpp decoded graphics in packed-nibble form.  This
-		 * is deliberately unconditional: the driver name is not reliable
-		 * while the graphics table is being decoded. */
+#if defined(MAME2003_TEST_PACKED_GFX)
 		if (gl->planes <= 4 && !(gfx->width & 1))
+#elif defined(__PS3__)
+		/* PS3: only keep large 4bpp graphics (or when XDR headroom is tight)
+		 * in packed-nibble form so drivers reading gfx->gfxdata directly
+		 * (taito_f2, armedf, namcona1, deco16ic, deco32, etc.) decode cleanly
+		 * as 1 byte per pixel without corruption. */
+		if (ps3_should_pack_4bpp(gfx, gl))
 #else
 		if (0 && gl->planes <= 4 && !(gfx->width & 1))
 #endif
