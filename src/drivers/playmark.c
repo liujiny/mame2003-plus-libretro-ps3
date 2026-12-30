@@ -1042,7 +1042,9 @@ static DRIVER_INIT( bigtwin )
 
 				if ((data_hi <= 0x0f) && (data_lo <= 0x0f)) {
 					data = (data_hi << 4) | (data_lo << 0);
-					playmark_PICROM[PIC16C57_PGM_OFFSET + dst_pos] = data;
+					/* Intel HEX words are little-endian 16-bit; swap bytes on
+					 * big-endian hosts so cpu_readop16() sees the true opcodes. */
+					playmark_PICROM[PIC16C57_PGM_OFFSET + BYTE_XOR_LE(dst_pos)] = data;
 					dst_pos += 1;
 				}
 			}
