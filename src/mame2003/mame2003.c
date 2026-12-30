@@ -58,6 +58,32 @@ static retro_audio_sample_batch_t          audio_batch_cb     = NULL;
 retro_set_led_state_t                      led_state_cb       = NULL;
 struct retro_audio_buffer_status_callback  buf_status_cb;
 
+/* Per-frame input cache to avoid hundreds of redundant libretro input_cb calls per frame */
+static bool     use_input_bitmasks = false;
+static uint8_t  frame_joy_valid    = 0;
+static uint8_t  frame_analog_valid = 0;
+static uint16_t frame_joy_mask[8];
+static int16_t  frame_analog[8][4];
+
+static const uint8_t osd_joypad_lut[16] = {
+  RETRO_DEVICE_ID_JOYPAD_B,
+  RETRO_DEVICE_ID_JOYPAD_Y,
+  RETRO_DEVICE_ID_JOYPAD_SELECT,
+  RETRO_DEVICE_ID_JOYPAD_START,
+  RETRO_DEVICE_ID_JOYPAD_UP,
+  RETRO_DEVICE_ID_JOYPAD_DOWN,
+  RETRO_DEVICE_ID_JOYPAD_LEFT,
+  RETRO_DEVICE_ID_JOYPAD_RIGHT,
+  RETRO_DEVICE_ID_JOYPAD_A,
+  RETRO_DEVICE_ID_JOYPAD_X,
+  RETRO_DEVICE_ID_JOYPAD_L,
+  RETRO_DEVICE_ID_JOYPAD_R,
+  RETRO_DEVICE_ID_JOYPAD_L2,
+  RETRO_DEVICE_ID_JOYPAD_R2,
+  RETRO_DEVICE_ID_JOYPAD_L3,
+  RETRO_DEVICE_ID_JOYPAD_R3
+};
+
 #ifdef _MSC_VER
 #if _MSC_VER < 1800
 double round(double number)
@@ -193,6 +219,8 @@ void retro_init (void)
 #ifdef LOG_PERFORMANCE
   environ_cb(RETRO_ENVIRONMENT_GET_PERF_INTERFACE, &perf_cb);
 #endif
+
+  use_input_bitmasks = environ_cb(RETRO_ENVIRONMENT_GET_INPUT_BITMASKS, NULL);
 
   check_system_specs();
 }
@@ -394,6 +422,8 @@ void retro_run (void)
 {
   bool updated = false;
   poll_cb(); /* execute input callback */
+  frame_joy_valid = 0;
+  frame_analog_valid = 0;
 
   if (retro_running == 0) /* first time through the loop */
   {
@@ -1226,82 +1256,105 @@ const struct JoystickInfo *osd_get_joy_list(void)
  * When the control mappings are emitted, the input codes are incremented by
  * 1000, 2000, 3000, etc as a simple way to indicate the corresponding player index.
  */
+static INLINE void refresh_port_analog(unsigned port)
+{
+  frame_analog[port][0] = (int16_t)rescale_analog(input_cb(port, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT,  RETRO_DEVICE_ID_ANALOG_X));
+  frame_analog[port][1] = (int16_t)rescale_analog(input_cb(port, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT,  RETRO_DEVICE_ID_ANALOG_Y));
+  frame_analog[port][2] = (int16_t)rescale_analog(input_cb(port, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_RIGHT, RETRO_DEVICE_ID_ANALOG_X));
+  frame_analog[port][3] = (int16_t)rescale_analog(input_cb(port, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_RIGHT, RETRO_DEVICE_ID_ANALOG_Y));
+  frame_analog_valid |= (uint8_t)(1U << port);
+}
+
 int osd_is_joy_pressed(int joycode)
 {
-  unsigned port          = calc_player_number(joycode) - 1;
-  unsigned osd_code      = decode_osd_joycode(joycode);
-  unsigned retro_code    = INT_MAX;
+  unsigned port;
+  unsigned osd_code;
 
   if (!retro_running)                                   return 0; /* input callback has not yet been polled */
-
   if (options.input_interface == RETRO_DEVICE_KEYBOARD) return 0; /* disregard joystick input */
 
-  /*log_cb(RETRO_LOG_DEBUG, "MAME is polling joysticks -- joycode: %i      player_number: %i      osd_code: %i\n", joycode, player_number, osd_code);*/
+  port     = ((unsigned)joycode / 1000U) - 1U;
+  osd_code = (unsigned)joycode % 1000U;
 
-  /* standard retropad states */
-  retro_code = get_retro_code("retropad", osd_code);
-  if (retro_code != INT_MAX)
-    return input_cb(port, RETRO_DEVICE_JOYPAD, 0, retro_code);
+  /* Fast O(1) path for standard RetroPad buttons (OSD_JOYPAD_B..OSD_JOYPAD_R3) */
+  if (osd_code <= OSD_JOYPAD_R3)
+  {
+    unsigned rcode = osd_joypad_lut[osd_code];
+    if (port < 8U)
+    {
+      if (!(frame_joy_valid & (1U << port)))
+      {
+        if (use_input_bitmasks)
+          frame_joy_mask[port] = (uint16_t)input_cb(port, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_MASK);
+        else
+        {
+          uint16_t mask = 0;
+          unsigned b;
+          for (b = 0; b < 16U; b++)
+            if (input_cb(port, RETRO_DEVICE_JOYPAD, 0, b))
+              mask |= (uint16_t)(1U << b);
+          frame_joy_mask[port] = mask;
+        }
+        frame_joy_valid |= (uint8_t)(1U << port);
+      }
+      return (frame_joy_mask[port] >> rcode) & 1;
+    }
+    return input_cb(port, RETRO_DEVICE_JOYPAD, 0, rcode);
+  }
 
-  /* pointer, mouse, or lightgun states if selected by core option */
+  /* Analog joystick read as digital button (lazy-cached per port/frame) */
+  if (osd_code >= OSD_ANALOG_LEFT_NEGATIVE_X && osd_code <= OSD_ANALOG_RIGHT_POSITIVE_Y)
+  {
+    int val;
+    unsigned axis = (osd_code - OSD_ANALOG_LEFT_NEGATIVE_X) >> 1;
+    if (port < 8U)
+    {
+      if (!(frame_analog_valid & (1U << port)))
+        refresh_port_analog(port);
+      val = frame_analog[port][axis];
+    }
+    else
+    {
+      unsigned idx = (axis < 2U) ? RETRO_DEVICE_INDEX_ANALOG_LEFT : RETRO_DEVICE_INDEX_ANALOG_RIGHT;
+      unsigned id  = (axis & 1U) ? RETRO_DEVICE_ID_ANALOG_Y : RETRO_DEVICE_ID_ANALOG_X;
+      val = rescale_analog(input_cb(port, RETRO_DEVICE_ANALOG, idx, id));
+    }
+    if ((osd_code - OSD_ANALOG_LEFT_NEGATIVE_X) & 1U)
+      return (val > INPUT_BUTTON_AXIS_THRESHOLD) ? 1 : 0;
+    return (val < -INPUT_BUTTON_AXIS_THRESHOLD) ? 1 : 0;
+  }
+
+  /* Pointer, mouse, or lightgun states if selected by core option */
   if (options.xy_device != RETRO_DEVICE_NONE)
   {
-    retro_code = get_retro_code("mouse", osd_code);
-    if (retro_code != INT_MAX)
+    if (osd_code >= OSD_MOUSE_BUTTON_1 && osd_code <= OSD_MOUSE_BUTTON_5)
     {
-      if (retro_code == RETRO_DEVICE_ID_MOUSE_LEFT)
+      int retro_code = get_retro_code("mouse", osd_code);
+      if (retro_code != INT_MAX)
       {
-        if (input_cb(port, RETRO_DEVICE_POINTER, 0, RETRO_DEVICE_ID_POINTER_PRESSED))
-          return 1; /* check if pointer is pressed */
+        if (retro_code == RETRO_DEVICE_ID_MOUSE_LEFT)
+        {
+          if (input_cb(port, RETRO_DEVICE_POINTER, 0, RETRO_DEVICE_ID_POINTER_PRESSED))
+            return 1;
+        }
+        return input_cb(port, RETRO_DEVICE_MOUSE, 0, retro_code);
       }
-      return input_cb(port, RETRO_DEVICE_MOUSE, 0, retro_code);
     }
-
-    retro_code = get_retro_code("lightgun", osd_code);
-    if (retro_code != INT_MAX)
+    else if (osd_code >= OSD_LIGHTGUN_IS_OFFSCREEN && osd_code <= OSD_LIGHTGUN_DPAD_RIGHT)
     {
-      if (retro_code == RETRO_DEVICE_ID_LIGHTGUN_TRIGGER)
+      int retro_code = get_retro_code("lightgun", osd_code);
+      if (retro_code != INT_MAX)
       {
-        if (input_cb(port, RETRO_DEVICE_LIGHTGUN, 0, RETRO_DEVICE_ID_LIGHTGUN_RELOAD))
-          return 1; /* lightgun reload hack, report trigger as being pressed */
+        if (retro_code == RETRO_DEVICE_ID_LIGHTGUN_TRIGGER)
+        {
+          if (input_cb(port, RETRO_DEVICE_LIGHTGUN, 0, RETRO_DEVICE_ID_LIGHTGUN_RELOAD))
+            return 1;
+        }
+        return input_cb(port, RETRO_DEVICE_LIGHTGUN, 0, retro_code);
       }
-      return input_cb(port, RETRO_DEVICE_LIGHTGUN, 0, retro_code);
     }
   }
 
-  /* Analog joystick - read as digital button */
-  /* If the analog value (normalized for MAME to the range -128, 128) is greater in absolute   */
-  /* terms than INPUT_BUTTON_AXIS_THRESHOLD, return it as a binary/digital signal.             */
-  if (osd_is_joystick_axis_code(joycode))
-  {
-    if (osd_code == OSD_ANALOG_LEFT_NEGATIVE_X) {
-      if (rescale_analog( input_cb(port, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT,  RETRO_DEVICE_ID_ANALOG_X) ) < -INPUT_BUTTON_AXIS_THRESHOLD)
-        return 1; }
-    else if (osd_code == OSD_ANALOG_LEFT_POSITIVE_X) {
-      if (rescale_analog( input_cb(port, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT,  RETRO_DEVICE_ID_ANALOG_X) ) > INPUT_BUTTON_AXIS_THRESHOLD)
-        return 1; }
-    else if (osd_code == OSD_ANALOG_LEFT_NEGATIVE_Y) {
-      if (rescale_analog( input_cb(port, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT,  RETRO_DEVICE_ID_ANALOG_Y) ) < -INPUT_BUTTON_AXIS_THRESHOLD)
-        return 1; }
-    else if (osd_code == OSD_ANALOG_LEFT_POSITIVE_Y) {
-      if (rescale_analog( input_cb(port, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT,  RETRO_DEVICE_ID_ANALOG_Y) ) > INPUT_BUTTON_AXIS_THRESHOLD)
-        return 1; }
-
-    else if (osd_code == OSD_ANALOG_RIGHT_NEGATIVE_X) {
-      if (rescale_analog( input_cb(port, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_RIGHT, RETRO_DEVICE_ID_ANALOG_X) ) < -INPUT_BUTTON_AXIS_THRESHOLD)
-        return 1; }
-    else if (osd_code == OSD_ANALOG_RIGHT_POSITIVE_X) {
-      if (rescale_analog( input_cb(port, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_RIGHT, RETRO_DEVICE_ID_ANALOG_X) ) > INPUT_BUTTON_AXIS_THRESHOLD)
-        return 1; }
-    else if (osd_code == OSD_ANALOG_RIGHT_NEGATIVE_Y) {
-      if (rescale_analog( input_cb(port, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_RIGHT, RETRO_DEVICE_ID_ANALOG_Y) ) < -INPUT_BUTTON_AXIS_THRESHOLD)
-        return 1; }
-    else if (osd_code == OSD_ANALOG_RIGHT_POSITIVE_Y) {
-      if (rescale_analog( input_cb(port, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_RIGHT, RETRO_DEVICE_ID_ANALOG_Y) ) > INPUT_BUTTON_AXIS_THRESHOLD)
-        return 1; }
-  }
-
-  /* return not pressed */
   return 0;
 }
 
