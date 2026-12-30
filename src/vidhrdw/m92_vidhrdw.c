@@ -43,7 +43,7 @@
 #include "vidhrdw/generic.h"
 #include "state.h"
 
-static struct tilemap *pf3_wide_layer,*pf3_layer,*pf2_layer,*pf1_wide_layer,*pf1_bank[4];
+static struct tilemap *pf3_wide_layer,*pf3_bank[4],*pf2_bank[4],*pf1_wide_layer,*pf1_bank[4];
 static int pf1_control[8],pf2_control[8],pf3_control[8],pf4_control[8];
 static int pf1_vram_ptr,pf2_vram_ptr,pf3_vram_ptr;
 static int pf1_enable,pf2_enable,pf3_enable;
@@ -53,8 +53,8 @@ static int m92_sprite_list;
 static int pf1_wide_dirty, pf3_wide_dirty;
 static int last_flip_screen;
 static unsigned pf1_rs_gen, pf2_rs_gen, pf3_rs_gen;
-static int pf1_bank_rs_mode[4], pf1_wide_rs_mode, pf2_rs_mode, pf3_rs_mode, pf3_wide_rs_mode;
-static unsigned pf1_bank_rs_gen[4], pf1_wide_rs_gen, pf2_rs_gen_applied, pf3_rs_gen_applied, pf3_wide_rs_gen;
+static int pf1_bank_rs_mode[4], pf1_wide_rs_mode, pf2_bank_rs_mode[4], pf3_bank_rs_mode[4], pf3_wide_rs_mode;
+static unsigned pf1_bank_rs_gen[4], pf1_wide_rs_gen, pf2_bank_rs_gen[4], pf3_bank_rs_gen[4], pf3_wide_rs_gen;
 
 int m92_raster_irq_position,m92_raster_enable;
 unsigned char *m92_vram_data,*m92_spritecontrol;
@@ -175,28 +175,10 @@ static void get_pf1_b1_tile_info(int tile_index) { get_pf1_bank_tile_info(tile_i
 static void get_pf1_b2_tile_info(int tile_index) { get_pf1_bank_tile_info(tile_index, 0x8000); }
 static void get_pf1_b3_tile_info(int tile_index) { get_pf1_bank_tile_info(tile_index, 0xc000); }
 
-static void get_pf2_tile_info(int tile_index)
+static INLINE void get_pf3_bank_tile_info(int tile_index, int base)
 {
 	int tile,color,pri;
-	tile_index = 4*tile_index + pf2_vram_ptr;
-
-	tile=m92_vram_data[tile_index]+(m92_vram_data[tile_index+1]<<8)+((m92_vram_data[tile_index+3]&0x80)<<9);
-	color=m92_vram_data[tile_index+2];
-	if (m92_vram_data[tile_index+3]&1) pri = 2;
-	else if (color&0x80) pri = 1;
-	else pri = 0;
-
-	SET_TILE_INFO(
-			0,
-			tile,
-			color&0x7f,
-			TILE_FLIPYX((m92_vram_data[tile_index+3] & 0x6)>>1) | TILE_SPLIT(pri))
-}
-
-static void get_pf3_tile_info(int tile_index)
-{
-	int tile,color,pri;
-	tile_index = 4*tile_index + pf3_vram_ptr;
+	tile_index = 4*tile_index + base;
 	tile=m92_vram_data[tile_index]+(m92_vram_data[tile_index+1]<<8)+((m92_vram_data[tile_index+3]&0x80)<<9);
 	color=m92_vram_data[tile_index+2];
 
@@ -209,6 +191,11 @@ static void get_pf3_tile_info(int tile_index)
 			color&0x7f,
 			TILE_FLIPYX((m92_vram_data[tile_index+3] & 0x6)>>1) | TILE_SPLIT(pri))
 }
+
+static void get_pf3_b0_tile_info(int tile_index) { get_pf3_bank_tile_info(tile_index, 0x0000); }
+static void get_pf3_b1_tile_info(int tile_index) { get_pf3_bank_tile_info(tile_index, 0x4000); }
+static void get_pf3_b2_tile_info(int tile_index) { get_pf3_bank_tile_info(tile_index, 0x8000); }
+static void get_pf3_b3_tile_info(int tile_index) { get_pf3_bank_tile_info(tile_index, 0xc000); }
 
 static void get_pf1_wide_tile_info(int tile_index)
 {
@@ -275,6 +262,8 @@ WRITE_HANDLER( m92_vram_w )
 	offset&=0x3fff;
 
 	tilemap_mark_tile_dirty(pf1_bank[bank], offset/4);
+	tilemap_mark_tile_dirty(pf2_bank[bank], offset/4);
+	tilemap_mark_tile_dirty(pf3_bank[bank], offset/4);
 
 	if (a==pf1_vram_ptr || (a==pf1_vram_ptr+0x4000)) {
 		if (pf1_shape)
@@ -283,11 +272,7 @@ WRITE_HANDLER( m92_vram_w )
 			pf1_wide_dirty = 1;
 	}
 
-	if (a==pf2_vram_ptr)
-		tilemap_mark_tile_dirty(pf2_layer,offset/4);
-
 	if (a==pf3_vram_ptr || (a==pf3_vram_ptr+0x4000)) {
-		tilemap_mark_tile_dirty(pf3_layer,offset/4);
 		if (pf3_shape)
 			tilemap_mark_tile_dirty(pf3_wide_layer,wide/4);
 		else
@@ -314,7 +299,7 @@ WRITE_HANDLER( m92_pf3_control_w )
 
 WRITE_HANDLER( m92_master_control_w )
 {
-	static int last_pf1_ptr,last_pf2_ptr,last_pf3_ptr;
+	static int last_pf1_ptr,last_pf3_ptr;
 
 	pf4_control[offset]=data;
 
@@ -342,12 +327,8 @@ WRITE_HANDLER( m92_master_control_w )
 		case 2: /* Playfield 2 (middle layer) */
 			if ((pf4_control[2]&0x10)==0x10) pf2_enable=0; else pf2_enable=1;
 			if ((pf4_control[2]&0x40)==0x40) pf2_rowscroll=1; else pf2_rowscroll=0;
-			tilemap_set_enable(pf2_layer,pf2_enable);
 			pf2_vram_ptr=(pf4_control[2]&3)*0x4000;
 			pf2_shape=(pf4_control[2]&4)>>2;
-			if (last_pf2_ptr!=pf2_vram_ptr)
-				tilemap_mark_all_tiles_dirty(pf2_layer);
-			last_pf2_ptr=pf2_vram_ptr;
 			break;
 		case 4: /* Playfield 3 (bottom layer) */
 			if ((pf4_control[4]&0x10)==0x10) pf3_enable=0; else pf3_enable=1;
@@ -356,7 +337,6 @@ WRITE_HANDLER( m92_master_control_w )
 			pf3_vram_ptr=(pf4_control[4]&3)*0x4000;
 
 			if (pf3_shape) {
-				tilemap_set_enable(pf3_layer,0);
 				tilemap_set_enable(pf3_wide_layer,pf3_enable);
 				if (last_pf3_ptr!=pf3_vram_ptr || pf3_wide_dirty) {
 					tilemap_mark_all_tiles_dirty(pf3_wide_layer);
@@ -364,12 +344,9 @@ WRITE_HANDLER( m92_master_control_w )
 				}
 			}
 			else {
-				tilemap_set_enable(pf3_layer,pf3_enable);
 				tilemap_set_enable(pf3_wide_layer,0);
-				if (last_pf3_ptr!=pf3_vram_ptr) {
-					tilemap_mark_all_tiles_dirty(pf3_layer);
+				if (last_pf3_ptr!=pf3_vram_ptr)
 					pf3_wide_dirty = 1;
-				}
 			}
 			last_pf3_ptr=pf3_vram_ptr;
 			break;
@@ -393,6 +370,10 @@ VIDEO_START( m92 )
 		get_pf1_b0_tile_info, get_pf1_b1_tile_info,
 		get_pf1_b2_tile_info, get_pf1_b3_tile_info
 	};
+	static void (*const pf3_bank_cb[4])(int) = {
+		get_pf3_b0_tile_info, get_pf3_b1_tile_info,
+		get_pf3_b2_tile_info, get_pf3_b3_tile_info
+	};
 	int b;
 
 	for (b = 0; b < 4; b++) {
@@ -400,28 +381,28 @@ VIDEO_START( m92 )
 			pf1_bank_cb[b], tilemap_scan_rows,
 			TILEMAP_SPLIT, 8, 8, 64, 64
 		);
-		if (!pf1_bank[b])
+		pf2_bank[b] = tilemap_create(
+			pf1_bank_cb[b], tilemap_scan_rows,
+			TILEMAP_SPLIT, 8, 8, 64, 64
+		);
+		pf3_bank[b] = tilemap_create(
+			pf3_bank_cb[b], tilemap_scan_rows,
+			TILEMAP_SPLIT, 8, 8, 64, 64
+		);
+		if (!pf1_bank[b] || !pf2_bank[b] || !pf3_bank[b])
 			return 1;
 		tilemap_set_transmask(pf1_bank[b],0,0xffff,0x0001);
 		tilemap_set_transmask(pf1_bank[b],1,0x00ff,0xff01);
 		tilemap_set_transmask(pf1_bank[b],2,0x0001,0xffff);
-		pf1_bank_rs_mode[b] = -1;
-		pf1_bank_rs_gen[b] = 0;
+		tilemap_set_transmask(pf2_bank[b],0,0xffff,0x0001);
+		tilemap_set_transmask(pf2_bank[b],1,0x00ff,0xff01);
+		tilemap_set_transmask(pf2_bank[b],2,0x0001,0xffff);
+		tilemap_set_transmask(pf3_bank[b],0,0xffff,0x0000);
+		tilemap_set_transmask(pf3_bank[b],1,0x00ff,0xff00);
+		tilemap_set_transmask(pf3_bank[b],2,0x0001,0xfffe);
+		pf1_bank_rs_mode[b] = pf2_bank_rs_mode[b] = pf3_bank_rs_mode[b] = -1;
+		pf1_bank_rs_gen[b] = pf2_bank_rs_gen[b] = pf3_bank_rs_gen[b] = 0;
 	}
-
-	pf2_layer = tilemap_create(
-		get_pf2_tile_info,tilemap_scan_rows,
-		TILEMAP_SPLIT,
-		8,8,
-		64,64
-	);
-
-	pf3_layer = tilemap_create(
-		get_pf3_tile_info,tilemap_scan_rows,
-		TILEMAP_SPLIT,
-		8,8,
-		64,64
-	);
 
 	pf1_wide_layer = tilemap_create(
 		get_pf1_wide_tile_info,tilemap_scan_rows,
@@ -439,22 +420,16 @@ VIDEO_START( m92 )
 
 	paletteram = auto_malloc(0x1000);
 
-	if (!pf2_layer || !pf3_layer || !pf1_wide_layer || !pf3_wide_layer || !paletteram)
+	if (!pf1_wide_layer || !pf3_wide_layer || !paletteram)
 		return 1;
 
 	/* split type 0 - totally transparent in front half */
-	tilemap_set_transmask(pf2_layer,0,0xffff,0x0001);
-	tilemap_set_transmask(pf3_layer,0,0xffff,0x0000);
 	tilemap_set_transmask(pf1_wide_layer,0,0xffff,0x0001);
 	tilemap_set_transmask(pf3_wide_layer,0,0xffff,0x0000);
 	/* split type 1 - pens 0-7 transparent in front half */
-	tilemap_set_transmask(pf2_layer,1,0x00ff,0xff01);
-	tilemap_set_transmask(pf3_layer,1,0x00ff,0xff00);
 	tilemap_set_transmask(pf1_wide_layer,1,0x00ff,0xff01);
 	tilemap_set_transmask(pf3_wide_layer,1,0x00ff,0xff00);
 	/* split type 2 - pen 0 transparent in front half */
-	tilemap_set_transmask(pf2_layer,2,0x0001,0xffff);
-	tilemap_set_transmask(pf3_layer,2,0x0001,0xfffe);
 	tilemap_set_transmask(pf1_wide_layer,2,0x0001,0xffff);
 	tilemap_set_transmask(pf3_wide_layer,2,0x0001,0xfffe);
 
@@ -465,8 +440,8 @@ VIDEO_START( m92 )
 	pf1_wide_dirty=pf3_wide_dirty=1;
 	last_flip_screen=-1;
 	pf1_rs_gen=pf2_rs_gen=pf3_rs_gen=1;
-	pf1_wide_rs_mode=pf2_rs_mode=pf3_rs_mode=pf3_wide_rs_mode=-1;
-	pf1_wide_rs_gen=pf2_rs_gen_applied=pf3_rs_gen_applied=pf3_wide_rs_gen=0;
+	pf1_wide_rs_mode=pf3_wide_rs_mode=-1;
+	pf1_wide_rs_gen=pf3_wide_rs_gen=0;
 
 	memset(spriteram,0,0x800);
 	memset(buffered_spriteram,0,0x800);
@@ -692,25 +667,27 @@ static void m92_update_scroll_positions(void)
 	}
 
 	if (pf2_enable) {
+		int b = (pf2_vram_ptr >> 14) & 3;
+		struct tilemap *tm = pf2_bank[b];
 		if (pf2_rowscroll) {
-			if (pf2_rs_mode != 1) {
-				tilemap_set_scroll_rows(pf2_layer, 512);
-				pf2_rs_mode = 1;
-				pf2_rs_gen_applied = pf2_rs_gen - 1;
+			if (pf2_bank_rs_mode[b] != 1) {
+				tilemap_set_scroll_rows(tm, 512);
+				pf2_bank_rs_mode[b] = 1;
+				pf2_bank_rs_gen[b] = pf2_rs_gen - 1;
 			}
-			if (pf2_rs_gen_applied != pf2_rs_gen) {
+			if (pf2_bank_rs_gen[b] != pf2_rs_gen) {
 				for (i=0; i<1024; i+=2)
-					tilemap_set_scrollx(pf2_layer, i/2, (m92_vram_data[0xf800+i]+(m92_vram_data[0xf801+i]<<8))-pf2_off);
-				pf2_rs_gen_applied = pf2_rs_gen;
+					tilemap_set_scrollx(tm, i/2, (m92_vram_data[0xf800+i]+(m92_vram_data[0xf801+i]<<8))-pf2_off);
+				pf2_bank_rs_gen[b] = pf2_rs_gen;
 			}
 		} else {
-			if (pf2_rs_mode != 0) {
-				tilemap_set_scroll_rows(pf2_layer, 1);
-				pf2_rs_mode = 0;
+			if (pf2_bank_rs_mode[b] != 0) {
+				tilemap_set_scroll_rows(tm, 1);
+				pf2_bank_rs_mode[b] = 0;
 			}
-			tilemap_set_scrollx(pf2_layer, 0, (pf2_control[5]<<8)+pf2_control[4]-pf2_off);
+			tilemap_set_scrollx(tm, 0, (pf2_control[5]<<8)+pf2_control[4]-pf2_off);
 		}
-		tilemap_set_scrolly(pf2_layer, 0, (pf2_control[1]<<8)+pf2_control[0]);
+		tilemap_set_scrolly(tm, 0, (pf2_control[1]<<8)+pf2_control[0]);
 	}
 
 	if (pf3_enable) {
@@ -735,25 +712,27 @@ static void m92_update_scroll_positions(void)
 			}
 			tilemap_set_scrolly(pf3_wide_layer, 0, (pf3_control[1]<<8)+pf3_control[0]);
 		} else {
+			int b = (pf3_vram_ptr >> 14) & 3;
+			struct tilemap *tm = pf3_bank[b];
 			if (pf3_rowscroll) {
-				if (pf3_rs_mode != 1) {
-					tilemap_set_scroll_rows(pf3_layer, 512);
-					pf3_rs_mode = 1;
-					pf3_rs_gen_applied = pf3_rs_gen - 1;
+				if (pf3_bank_rs_mode[b] != 1) {
+					tilemap_set_scroll_rows(tm, 512);
+					pf3_bank_rs_mode[b] = 1;
+					pf3_bank_rs_gen[b] = pf3_rs_gen - 1;
 				}
-				if (pf3_rs_gen_applied != pf3_rs_gen) {
+				if (pf3_bank_rs_gen[b] != pf3_rs_gen) {
 					for (i=0; i<1024; i+=2)
-						tilemap_set_scrollx(pf3_layer, i/2, (m92_vram_data[0xfc00+i]+(m92_vram_data[0xfc01+i]<<8))-pf3_off);
-					pf3_rs_gen_applied = pf3_rs_gen;
+						tilemap_set_scrollx(tm, i/2, (m92_vram_data[0xfc00+i]+(m92_vram_data[0xfc01+i]<<8))-pf3_off);
+					pf3_bank_rs_gen[b] = pf3_rs_gen;
 				}
 			} else {
-				if (pf3_rs_mode != 0) {
-					tilemap_set_scroll_rows(pf3_layer, 1);
-					pf3_rs_mode = 0;
+				if (pf3_bank_rs_mode[b] != 0) {
+					tilemap_set_scroll_rows(tm, 1);
+					pf3_bank_rs_mode[b] = 0;
 				}
-				tilemap_set_scrollx(pf3_layer, 0, (pf3_control[5]<<8)+pf3_control[4]-pf3_off);
+				tilemap_set_scrollx(tm, 0, (pf3_control[5]<<8)+pf3_control[4]-pf3_off);
 			}
-			tilemap_set_scrolly(pf3_layer, 0, (pf3_control[1]<<8)+pf3_control[0]);
+			tilemap_set_scrolly(tm, 0, (pf3_control[1]<<8)+pf3_control[0]);
 		}
 	}
 }
@@ -763,7 +742,8 @@ static void m92_update_scroll_positions(void)
 static void m92_screenrefresh(struct mame_bitmap *bitmap,const struct rectangle *cliprect)
 {
 	struct tilemap *pf1_active = pf1_shape ? pf1_wide_layer : pf1_bank[(pf1_vram_ptr >> 14) & 3];
-	struct tilemap *pf3_active = pf3_shape ? pf3_wide_layer : pf3_layer;
+	struct tilemap *pf2_active = pf2_bank[(pf2_vram_ptr >> 14) & 3];
+	struct tilemap *pf3_active = pf3_shape ? pf3_wide_layer : pf3_bank[(pf3_vram_ptr >> 14) & 3];
 
 	fillbitmap(priority_bitmap,0,cliprect);
 
@@ -773,18 +753,21 @@ static void m92_screenrefresh(struct mame_bitmap *bitmap,const struct rectangle 
 		fillbitmap(bitmap,Machine->pens[0],cliprect);
 
 	if (pf2_enable)
-		tilemap_draw(bitmap,cliprect,pf2_layer,TILEMAP_BACK,0);
+		tilemap_draw(bitmap,cliprect,pf2_active,TILEMAP_BACK,0);
 	if (pf1_enable)
 		tilemap_draw(bitmap,cliprect,pf1_active,TILEMAP_BACK,0);
 
 	if (pf3_enable)
 		tilemap_draw(bitmap,cliprect,pf3_active,TILEMAP_FRONT,1);
 	if (pf2_enable)
-		tilemap_draw(bitmap,cliprect,pf2_layer,TILEMAP_FRONT,1);
+		tilemap_draw(bitmap,cliprect,pf2_active,TILEMAP_FRONT,1);
 	if (pf1_enable)
 		tilemap_draw(bitmap,cliprect,pf1_active,TILEMAP_FRONT,1);
+}
 
-	m92_drawsprites(bitmap,cliprect);
+void m92_vh_draw_sprites_frame(struct mame_bitmap *bitmap)
+{
+	m92_drawsprites(bitmap, &Machine->visible_area);
 }
 
 void m92_vh_raster_partial_refresh(struct mame_bitmap *bitmap,int start_line,int end_line)

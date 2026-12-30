@@ -134,6 +134,7 @@ WRITE_HANDLER( m92_master_control_w );
 VIDEO_START( m92 );
 VIDEO_UPDATE( m92 );
 void m92_vh_raster_partial_refresh(struct mame_bitmap *bitmap,int start_line,int end_line);
+void m92_vh_draw_sprites_frame(struct mame_bitmap *bitmap);
 
 extern int m92_raster_irq_position,m92_raster_enable;
 extern unsigned char *m92_vram_data,*m92_spritecontrol;
@@ -1161,7 +1162,10 @@ static struct IremGA20_interface iremGA20_interface =
 static INTERRUPT_GEN( m92_interrupt )
 {
 	if (osd_skip_this_frame()==0)
+	{
 		m92_vh_raster_partial_refresh(Machine->scrbitmap,0,249);
+		m92_vh_draw_sprites_frame(Machine->scrbitmap);
+	}
 
 	cpu_set_irq_line_and_vector(0, 0, HOLD_LINE, M92_IRQ_0); /* VBL */
 }
@@ -1182,7 +1186,10 @@ static INTERRUPT_GEN( m92_raster_interrupt )
 	/* Redraw screen, then set vblank and trigger the VBL interrupt */
 	else if (line==249) { /* 248 is last visible line */
 		if (osd_skip_this_frame()==0)
+		{
 			m92_vh_raster_partial_refresh(Machine->scrbitmap,last_line,249);
+			m92_vh_draw_sprites_frame(Machine->scrbitmap);
+		}
 		last_line=249;
 		cpu_set_irq_line_and_vector(0, 0, HOLD_LINE, M92_IRQ_0);
 	}
