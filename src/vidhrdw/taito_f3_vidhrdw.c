@@ -189,7 +189,7 @@ static int vram_dirty[256];
 static int pivot_changed,vram_changed,scroll_kludge_y,scroll_kludge_x;
 static data32_t f3_control_0[8];
 static data32_t f3_control_1[8];
-static int flipscreen;
+static int flipscreen, last_flipscreen;
 
 static UINT8 *pivot_dirty;
 static int pf23_y_kludge;
@@ -720,6 +720,7 @@ VIDEO_START( f3 )
 	sprite_lag=f3_game_config->sprite_lag;
 
 	init_alpha_blend_func();
+	last_flipscreen = -1;
 
 	{
 		const struct GfxElement *sprite_gfx = Machine->gfx[2];
@@ -1041,20 +1042,19 @@ static INLINE void f3_alpha_set_level(void)
 
 static INLINE void f3_alpha_blend32_s( const UINT8 *alphas, UINT32 s )
 {
-	UINT8 *sc = (UINT8 *)&s;
-	UINT8 *dc = (UINT8 *)&dval;
-	dc[COLOR1] = alphas[sc[COLOR1]];
-	dc[COLOR2] = alphas[sc[COLOR2]];
-	dc[COLOR3] = alphas[sc[COLOR3]];
+	UINT32 c0 = alphas[s & 0xff];
+	UINT32 c1 = alphas[(s >> 8) & 0xff];
+	UINT32 c2 = alphas[(s >> 16) & 0xff];
+	dval = (dval & 0xff000000U) | (c2 << 16) | (c1 << 8) | c0;
 }
 
 static INLINE void f3_alpha_blend32_d( const UINT8 *alphas, UINT32 s )
 {
-	UINT8 *sc = (UINT8 *)&s;
-	UINT8 *dc = (UINT8 *)&dval;
-	dc[COLOR1] = add_sat[dc[COLOR1]][alphas[sc[COLOR1]]];
-	dc[COLOR2] = add_sat[dc[COLOR2]][alphas[sc[COLOR2]]];
-	dc[COLOR3] = add_sat[dc[COLOR3]][alphas[sc[COLOR3]]];
+	UINT32 d = dval;
+	UINT32 c0 = add_sat[d & 0xff][alphas[s & 0xff]];
+	UINT32 c1 = add_sat[(d >> 8) & 0xff][alphas[(s >> 8) & 0xff]];
+	UINT32 c2 = add_sat[(d >> 16) & 0xff][alphas[(s >> 16) & 0xff]];
+	dval = (d & 0xff000000U) | (c2 << 16) | (c1 << 8) | c0;
 }
 
 /*============================================================================*/
@@ -1492,21 +1492,26 @@ static INLINE void f3_drawscanlines(
 	UINT32 sprite_noalp_3=sprite[3]&0x100;
 	UINT32 sprite_noalp_4=sprite[4]&0x100;
 
-	static UINT16 *src0=0,*src_s0=0,*src_e0=0;
-	static UINT8 *tsrc0=0,*tsrc_s0=0;
-	static UINT32 x_count0=0,x_zoom0=0;
+	UINT16 *src0=0,*src_s0=0,*src_e0=0;
+	UINT8 *tsrc0=0,*tsrc_s0=0;
+	UINT32 x_count0=0,x_zoom0=0;
 
-	static UINT16 *src1=0,*src_s1=0,*src_e1=0;
-	static UINT8 *tsrc1=0,*tsrc_s1=0;
-	static UINT32 x_count1=0,x_zoom1=0;
+	UINT16 *src1=0,*src_s1=0,*src_e1=0;
+	UINT8 *tsrc1=0,*tsrc_s1=0;
+	UINT32 x_count1=0,x_zoom1=0;
 
-	static UINT16 *src2=0,*src_s2=0,*src_e2=0;
-	static UINT8 *tsrc2=0,*tsrc_s2=0;
-	static UINT32 x_count2=0,x_zoom2=0;
+	UINT16 *src2=0,*src_s2=0,*src_e2=0;
+	UINT8 *tsrc2=0,*tsrc_s2=0;
+	UINT32 x_count2=0,x_zoom2=0;
 
-	static UINT16 *src3=0,*src_s3=0,*src_e3=0;
-	static UINT8 *tsrc3=0,*tsrc_s3=0;
-	static UINT32 x_count3=0,x_zoom3=0;
+	UINT16 *src3=0,*src_s3=0,*src_e3=0;
+	UINT8 *tsrc3=0,*tsrc_s3=0;
+	UINT32 x_count3=0,x_zoom3=0;
+
+	const int lp0_noalpha = (dpix_lp[0] == dpix_n[0]);
+	const int lp1_noalpha = (dpix_lp[1] == dpix_n[0]);
+	const int lp2_noalpha = (dpix_lp[2] == dpix_n[0]);
+	const int lp3_noalpha = (dpix_lp[3] == dpix_n[0]);
 
 	UINT8 *dstp0,*dstp;
 
@@ -1564,7 +1569,7 @@ static INLINE void f3_drawscanlines(
 									if(!dpix_sp[sprite_pri]) break;
 									if(dpix_sp[sprite_pri][pval>>4](*dsti)) {*dsti=dval;break;}
 								}
-								{tval=*tsrc0;if(tval&0xf0) if(dpix_lp[0][pval>>4](clut[*src0])) {*dsti=dval;break;}}
+								{tval=*tsrc0;if(tval&0xf0) {if(lp0_noalpha){*dsti=clut[*src0];break;} if(dpix_lp[0][pval>>4](clut[*src0])) {*dsti=dval;break;}}}
 						case 1: if((sprite_pri=sprite[1]&pval))
 								{
 									if(sprite_noalp_1) break;
@@ -1575,7 +1580,7 @@ static INLINE void f3_drawscanlines(
 									}
 									if(dpix_sp[sprite_pri][pval>>4](*dsti)) {*dsti=dval;break;}
 								}
-								{tval=*tsrc1;if(tval&0xf0) if(dpix_lp[1][pval>>4](clut[*src1])) {*dsti=dval;break;}}
+								{tval=*tsrc1;if(tval&0xf0) {if(lp1_noalpha){*dsti=clut[*src1];break;} if(dpix_lp[1][pval>>4](clut[*src1])) {*dsti=dval;break;}}}
 						case 2: if((sprite_pri=sprite[2]&pval))
 								{
 									if(sprite_noalp_2) break;
@@ -1586,7 +1591,7 @@ static INLINE void f3_drawscanlines(
 									}
 									if(dpix_sp[sprite_pri][pval>>4](*dsti)) {*dsti=dval;break;}
 								}
-								{tval=*tsrc2;if(tval&0xf0) if(dpix_lp[2][pval>>4](clut[*src2])) {*dsti=dval;break;}}
+								{tval=*tsrc2;if(tval&0xf0) {if(lp2_noalpha){*dsti=clut[*src2];break;} if(dpix_lp[2][pval>>4](clut[*src2])) {*dsti=dval;break;}}}
 						case 3: if((sprite_pri=sprite[3]&pval))
 								{
 									if(sprite_noalp_3) break;
@@ -1597,7 +1602,7 @@ static INLINE void f3_drawscanlines(
 									}
 									if(dpix_sp[sprite_pri][pval>>4](*dsti)) {*dsti=dval;break;}
 								}
-								{tval=*tsrc3;if(tval&0xf0) if(dpix_lp[3][pval>>4](clut[*src3])) {*dsti=dval;break;}}
+								{tval=*tsrc3;if(tval&0xf0) {if(lp3_noalpha){*dsti=clut[*src3];break;} if(dpix_lp[3][pval>>4](clut[*src3])) {*dsti=dval;break;}}}
 						case 4: if((sprite_pri=sprite[4]&pval))
 								{
 									if(sprite_noalp_4) break;
@@ -3205,7 +3210,11 @@ VIDEO_UPDATE( f3 )
 	struct mame_bitmap *priority_bitmap_bak;
 
 	skip_this_frame=0;
-	tilemap_set_flip(ALL_TILEMAPS,flipscreen ? (TILEMAP_FLIPY | TILEMAP_FLIPX) : 0);
+	if (flipscreen != last_flipscreen)
+	{
+		tilemap_set_flip(ALL_TILEMAPS,flipscreen ? (TILEMAP_FLIPY | TILEMAP_FLIPX) : 0);
+		last_flipscreen = flipscreen;
+	}
 
 	/* Dynamically decode VRAM chars if dirty */
 	if (vram_changed)
