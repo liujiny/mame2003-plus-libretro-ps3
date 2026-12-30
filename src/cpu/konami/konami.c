@@ -477,7 +477,7 @@ void konami_reset(void *param)
 	konami.int_state = 0;
 	konami.nmi_state = CLEAR_LINE;
 	konami.irq_state[0] = CLEAR_LINE;
-	konami.irq_state[0] = CLEAR_LINE;
+	konami.irq_state[1] = CLEAR_LINE;
 
 	DPD = 0;			/* Reset direct page register */
 
