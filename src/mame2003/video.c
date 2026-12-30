@@ -395,10 +395,34 @@ static void frame_convert(struct mame_display *display)
    switch (video_conversion_type)
    {
       case VCT_PASS8888:
-         CONVERT(pix_convert_pass8888, uint32_t, uint32_t);
+         if (!video_swap_xy && !flip_x)
+         {
+            const uint32_t *in = ((const uint32_t *)input) + x0 + (!flip_y ? y0 * pitch : y1 * pitch);
+            uint32_t *out = (uint32_t *)output;
+            signed row_step = !flip_y ? pitch : -pitch;
+            size_t row_bytes = (size_t)w * sizeof(uint32_t);
+            for (y = 0; y < h; y++, in += row_step, out += w)
+               memcpy(out, in, row_bytes);
+         }
+         else
+         {
+            CONVERT(pix_convert_pass8888, uint32_t, uint32_t);
+         }
          break;
       case VCT_PASS1555:
-         CONVERT(pix_convert_pass1555, uint16_t, uint16_t);
+         if (!video_swap_xy && !flip_x)
+         {
+            const uint16_t *in = ((const uint16_t *)input) + x0 + (!flip_y ? y0 * pitch : y1 * pitch);
+            uint16_t *out = (uint16_t *)output;
+            signed row_step = !flip_y ? pitch : -pitch;
+            size_t row_bytes = (size_t)w * sizeof(uint16_t);
+            for (y = 0; y < h; y++, in += row_step, out += w)
+               memcpy(out, in, row_bytes);
+         }
+         else
+         {
+            CONVERT(pix_convert_pass1555, uint16_t, uint16_t);
+         }
          break;
       case VCT_PASSPAL:
          CONVERT(pix_convert_passpal, uint16_t, uint32_t);
