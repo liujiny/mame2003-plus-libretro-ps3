@@ -125,6 +125,7 @@ struct ES5506Chip
 	INT32		last_rsample;			/* last sample output */
 	INT32		curr_lsample;			/* current sample target */
 	INT32		curr_rsample;			/* current sample target */
+	UINT32		last_sync_cycle;		/* CPU cycle stamp of last throttled stream_update */
 
 	struct 		ES5506Voice voice[32];	/* the 32 voices */
 
@@ -534,12 +535,134 @@ alldone:
 
 ***********************************************************************************************/
 
+#define apply_filters_reg(sample, lpmask, k1_val, k2_val, o1n1, o2n1, o2n2, o3n1, o3n2, o4n1) \
+do \
+{ \
+	sample = (((k1_val) * ((sample) - (o1n1))) >> 14) + (o1n1); \
+	(o1n1) = (sample); \
+	sample = (((k1_val) * ((sample) - (o2n1))) >> 14) + (o2n1); \
+	(o2n2) = (o2n1); \
+	(o2n1) = (sample); \
+	switch (lpmask) \
+	{ \
+		case 0: \
+			sample = (sample) - (o2n2) + (((k2_val) * (o3n1)) >> 15) + ((o3n1) >> 1); \
+			(o3n2) = (o3n1); \
+			(o3n1) = (sample); \
+			sample = (sample) - (o3n2) + (((k2_val) * (o4n1)) >> 15) + ((o4n1) >> 1); \
+			(o4n1) = (sample); \
+			break; \
+		case CONTROL_LP3: \
+			sample = (((k1_val) * ((sample) - (o3n1))) >> 14) + (o3n1); \
+			(o3n2) = (o3n1); \
+			(o3n1) = (sample); \
+			sample = (sample) - (o3n2) + (((k2_val) * (o4n1)) >> 15) + ((o4n1) >> 1); \
+			(o4n1) = (sample); \
+			break; \
+		case CONTROL_LP4: \
+			sample = (((k2_val) * ((sample) - (o3n1))) >> 14) + (o3n1); \
+			(o3n2) = (o3n1); \
+			(o3n1) = (sample); \
+			sample = (((k2_val) * ((sample) - (o4n1))) >> 14) + (o4n1); \
+			(o4n1) = (sample); \
+			break; \
+		case CONTROL_LP4 | CONTROL_LP3: \
+			sample = (((k1_val) * ((sample) - (o3n1))) >> 14) + (o3n1); \
+			(o3n2) = (o3n1); \
+			(o3n1) = (sample); \
+			sample = (((k2_val) * ((sample) - (o4n1))) >> 14) + (o4n1); \
+			(o4n1) = (sample); \
+			break; \
+	} \
+} while (0)
+
+#define ES5506_PCM_FWD_LOOP(FILTER_STEP) \
+do { \
+	const UINT32 end = voice->end; \
+	const UINT32 lei = voice->control & CONTROL_LEI; \
+	while (samples--) \
+	{ \
+		INT32 val1 = (INT16)base[accum >> 11]; \
+		INT32 val2 = (INT16)base[((accum + (1 << 11)) & accum_mask) >> 11]; \
+		val1 = interpolate(val1, val2, accum); \
+		accum = (accum + freqcount) & accum_mask; \
+		val1 = (((k1_val) * (val1 - o1n1)) >> 14) + o1n1; \
+		o1n1 = val1; \
+		val1 = (((k1_val) * (val1 - o2n1)) >> 14) + o2n1; \
+		o2n2 = o2n1; \
+		o2n1 = val1; \
+		FILTER_STEP \
+		*lbuffer++ += (val1 * lvol) >> 11; \
+		*rbuffer++ += (val1 * rvol) >> 11; \
+		if (accum > end && !lei) \
+		{ \
+			check_for_end_forward(voice, accum); \
+		} \
+	} \
+} while (0)
+
+#define ES5506_ULAW_FWD_LOOP(FILTER_STEP) \
+do { \
+	const UINT32 end = voice->end; \
+	const UINT32 lei = voice->control & CONTROL_LEI; \
+	while (samples--) \
+	{ \
+		INT32 val1 = base[accum >> 11]; \
+		INT32 val2 = base[((accum + (1 << 11)) & accum_mask) >> 11]; \
+		val1 = ulaw_lookup[val1 >> (16 - ULAW_MAXBITS)]; \
+		val2 = ulaw_lookup[val2 >> (16 - ULAW_MAXBITS)]; \
+		val1 = interpolate(val1, val2, accum); \
+		accum = (accum + freqcount) & accum_mask; \
+		val1 = (((k1_val) * (val1 - o1n1)) >> 14) + o1n1; \
+		o1n1 = val1; \
+		val1 = (((k1_val) * (val1 - o2n1)) >> 14) + o2n1; \
+		o2n2 = o2n1; \
+		o2n1 = val1; \
+		FILTER_STEP \
+		*lbuffer++ += (val1 * lvol) >> 11; \
+		*rbuffer++ += (val1 * rvol) >> 11; \
+		if (accum > end && !lei) \
+		{ \
+			check_for_end_forward(voice, accum); \
+		} \
+	} \
+} while (0)
+
+#define ES5506_FILT_0 \
+	val1 = val1 - o2n2 + ((k2_val * o3n1) >> 15) + (o3n1 >> 1); \
+	o3n2 = o3n1; o3n1 = val1; \
+	val1 = val1 - o3n2 + ((k2_val * o4n1) >> 15) + (o4n1 >> 1); \
+	o4n1 = val1;
+
+#define ES5506_FILT_LP3 \
+	val1 = ((k1_val * (val1 - o3n1)) >> 14) + o3n1; \
+	o3n2 = o3n1; o3n1 = val1; \
+	val1 = val1 - o3n2 + ((k2_val * o4n1) >> 15) + (o4n1 >> 1); \
+	o4n1 = val1;
+
+#define ES5506_FILT_LP4 \
+	val1 = ((k2_val * (val1 - o3n1)) >> 14) + o3n1; \
+	o3n2 = o3n1; o3n1 = val1; \
+	val1 = ((k2_val * (val1 - o4n1)) >> 14) + o4n1; \
+	o4n1 = val1;
+
+#define ES5506_FILT_LP34 \
+	val1 = ((k1_val * (val1 - o3n1)) >> 14) + o3n1; \
+	o3n2 = o3n1; o3n1 = val1; \
+	val1 = ((k2_val * (val1 - o4n1)) >> 14) + o4n1; \
+	o4n1 = val1;
+
 static void generate_ulaw(struct ES5506Voice *voice, UINT16 *base, INT32 *lbuffer, INT32 *rbuffer, int samples)
 {
 	UINT32 freqcount = voice->freqcount;
 	UINT32 accum = voice->accum & accum_mask;
 	INT32 lvol = volume_lookup[voice->lvol >> 4];
 	INT32 rvol = volume_lookup[voice->rvol >> 4];
+	INT32 k1_val = (INT32)(voice->k1 >> 2);
+	INT32 k2_val = (INT32)(voice->k2 >> 2);
+	INT32 o1n1 = voice->o1n1, o2n1 = voice->o2n1, o2n2 = voice->o2n2;
+	INT32 o3n1 = voice->o3n1, o3n2 = voice->o3n2, o4n1 = voice->o4n1;
+	const UINT32 lpmask = voice->control & CONTROL_LPMASK;
 
 	/* pre-add the bank offset */
 	base += voice->exbank;
@@ -551,75 +674,76 @@ reverse:
 		/* two cases: first case is forward direction */
 		if (!(voice->control & CONTROL_DIR))
 		{
-			/* loop while we still have samples to generate */
-			while (samples--)
+			if (voice->ecount == 0)
 			{
-				/* fetch two samples */
-				INT32 val1 = base[accum >> 11];
-				INT32 val2 = base[((accum + (1 << 11)) & accum_mask) >> 11];
-
-				/* decompress u-law */
-				val1 = ulaw_lookup[val1 >> (16 - ULAW_MAXBITS)];
-				val2 = ulaw_lookup[val2 >> (16 - ULAW_MAXBITS)];
-
-				/* interpolate */
-				val1 = interpolate(val1, val2, accum);
-				accum = (accum + freqcount) & accum_mask;
-
-				/* apply filters */
-				apply_filters(voice, val1);
-
-				/* update filters/volumes */
-				if (voice->ecount != 0)
+				switch (lpmask)
 				{
-					update_envelopes(voice, 1);
-					lvol = volume_lookup[voice->lvol >> 4];
-					rvol = volume_lookup[voice->rvol >> 4];
+					case 0:                         ES5506_ULAW_FWD_LOOP(ES5506_FILT_0);    break;
+					case CONTROL_LP3:               ES5506_ULAW_FWD_LOOP(ES5506_FILT_LP3);  break;
+					case CONTROL_LP4:               ES5506_ULAW_FWD_LOOP(ES5506_FILT_LP4);  break;
+					default:                        ES5506_ULAW_FWD_LOOP(ES5506_FILT_LP34); break;
 				}
+			}
+			else
+			{
+				while (samples--)
+				{
+					INT32 val1 = base[accum >> 11];
+					INT32 val2 = base[((accum + (1 << 11)) & accum_mask) >> 11];
 
-				/* apply volumes and add */
-				*lbuffer++ += (val1 * lvol) >> 11;
-				*rbuffer++ += (val1 * rvol) >> 11;
+					val1 = ulaw_lookup[val1 >> (16 - ULAW_MAXBITS)];
+					val2 = ulaw_lookup[val2 >> (16 - ULAW_MAXBITS)];
 
-				/* check for loop end */
-				check_for_end_forward(voice, accum);
+					val1 = interpolate(val1, val2, accum);
+					accum = (accum + freqcount) & accum_mask;
+
+					apply_filters_reg(val1, lpmask, k1_val, k2_val, o1n1, o2n1, o2n2, o3n1, o3n2, o4n1);
+
+					if (voice->ecount != 0)
+					{
+						update_envelopes(voice, 1);
+						lvol = volume_lookup[voice->lvol >> 4];
+						rvol = volume_lookup[voice->rvol >> 4];
+						k1_val = (INT32)(voice->k1 >> 2);
+						k2_val = (INT32)(voice->k2 >> 2);
+					}
+
+					*lbuffer++ += (val1 * lvol) >> 11;
+					*rbuffer++ += (val1 * rvol) >> 11;
+
+					check_for_end_forward(voice, accum);
+				}
 			}
 		}
 
 		/* two cases: second case is backward direction */
 		else
 		{
-			/* loop while we still have samples to generate */
 			while (samples--)
 			{
-				/* fetch two samples */
 				INT32 val1 = base[accum >> 11];
 				INT32 val2 = base[((accum + (1 << 11)) & accum_mask) >> 11];
 
-				/* decompress u-law */
 				val1 = ulaw_lookup[val1 >> (16 - ULAW_MAXBITS)];
 				val2 = ulaw_lookup[val2 >> (16 - ULAW_MAXBITS)];
 
-				/* interpolate */
 				val1 = interpolate(val1, val2, accum);
 				accum = (accum - freqcount) & accum_mask;
 
-				/* apply filters */
-				apply_filters(voice, val1);
+				apply_filters_reg(val1, lpmask, k1_val, k2_val, o1n1, o2n1, o2n2, o3n1, o3n2, o4n1);
 
-				/* update filters/volumes */
 				if (voice->ecount != 0)
 				{
 					update_envelopes(voice, 1);
 					lvol = volume_lookup[voice->lvol >> 4];
 					rvol = volume_lookup[voice->rvol >> 4];
+					k1_val = (INT32)(voice->k1 >> 2);
+					k2_val = (INT32)(voice->k2 >> 2);
 				}
 
-				/* apply volumes and add */
 				*lbuffer++ += (val1 * lvol) >> 11;
 				*rbuffer++ += (val1 * rvol) >> 11;
 
-				/* check for loop end */
 				check_for_end_reverse(voice, accum);
 			}
 		}
@@ -627,6 +751,8 @@ reverse:
 
 	/* if we stopped, process any additional envelope */
 alldone:
+	voice->o1n1 = o1n1; voice->o2n1 = o2n1; voice->o2n2 = o2n2;
+	voice->o3n1 = o3n1; voice->o3n2 = o3n2; voice->o4n1 = o4n1;
 	voice->accum = accum;
 	if (samples > 0 && voice->ecount != 0)
 		update_envelopes(voice, samples);
@@ -646,6 +772,11 @@ static void generate_pcm(struct ES5506Voice *voice, UINT16 *base, INT32 *lbuffer
 	UINT32 accum = voice->accum & accum_mask;
 	INT32 lvol = volume_lookup[voice->lvol >> 4];
 	INT32 rvol = volume_lookup[voice->rvol >> 4];
+	INT32 k1_val = (INT32)(voice->k1 >> 2);
+	INT32 k2_val = (INT32)(voice->k2 >> 2);
+	INT32 o1n1 = voice->o1n1, o2n1 = voice->o2n1, o2n2 = voice->o2n2;
+	INT32 o3n1 = voice->o3n1, o3n2 = voice->o3n2, o4n1 = voice->o4n1;
+	const UINT32 lpmask = voice->control & CONTROL_LPMASK;
 
 	/* pre-add the bank offset */
 	base += voice->exbank;
@@ -657,67 +788,70 @@ reverse:
 		/* two cases: first case is forward direction */
 		if (!(voice->control & CONTROL_DIR))
 		{
-			/* loop while we still have samples to generate */
-			while (samples--)
+			if (voice->ecount == 0)
 			{
-				/* fetch two samples */
-				INT32 val1 = (INT16)base[accum >> 11];
-				INT32 val2 = (INT16)base[((accum + (1 << 11)) & accum_mask) >> 11];
-
-				/* interpolate */
-				val1 = interpolate(val1, val2, accum);
-				accum = (accum + freqcount) & accum_mask;
-
-				/* apply filters */
-				apply_filters(voice, val1);
-
-				/* update filters/volumes */
-				if (voice->ecount != 0)
+				switch (lpmask)
 				{
-					update_envelopes(voice, 1);
-					lvol = volume_lookup[voice->lvol >> 4];
-					rvol = volume_lookup[voice->rvol >> 4];
+					case 0:                         ES5506_PCM_FWD_LOOP(ES5506_FILT_0);    break;
+					case CONTROL_LP3:               ES5506_PCM_FWD_LOOP(ES5506_FILT_LP3);  break;
+					case CONTROL_LP4:               ES5506_PCM_FWD_LOOP(ES5506_FILT_LP4);  break;
+					default:                        ES5506_PCM_FWD_LOOP(ES5506_FILT_LP34); break;
 				}
+			}
+			else
+			{
+				while (samples--)
+				{
+					INT32 val1 = (INT16)base[accum >> 11];
+					INT32 val2 = (INT16)base[((accum + (1 << 11)) & accum_mask) >> 11];
 
-				/* apply volumes and add */
-				*lbuffer++ += (val1 * lvol) >> 11;
-				*rbuffer++ += (val1 * rvol) >> 11;
+					val1 = interpolate(val1, val2, accum);
+					accum = (accum + freqcount) & accum_mask;
 
-				/* check for loop end */
-				check_for_end_forward(voice, accum);
+					apply_filters_reg(val1, lpmask, k1_val, k2_val, o1n1, o2n1, o2n2, o3n1, o3n2, o4n1);
+
+					if (voice->ecount != 0)
+					{
+						update_envelopes(voice, 1);
+						lvol = volume_lookup[voice->lvol >> 4];
+						rvol = volume_lookup[voice->rvol >> 4];
+						k1_val = (INT32)(voice->k1 >> 2);
+						k2_val = (INT32)(voice->k2 >> 2);
+					}
+
+					*lbuffer++ += (val1 * lvol) >> 11;
+					*rbuffer++ += (val1 * rvol) >> 11;
+
+					check_for_end_forward(voice, accum);
+				}
 			}
 		}
 
 		/* two cases: second case is backward direction */
 		else
 		{
-			/* loop while we still have samples to generate */
 			while (samples--)
 			{
-				/* fetch two samples */
 				INT32 val1 = (INT16)base[accum >> 11];
 				INT32 val2 = (INT16)base[((accum + (1 << 11)) & accum_mask) >> 11];
 
-				/* interpolate */
 				val1 = interpolate(val1, val2, accum);
 				accum = (accum - freqcount) & accum_mask;
 
-				/* apply filters */
-				apply_filters(voice, val1);
+				apply_filters_reg(val1, lpmask, k1_val, k2_val, o1n1, o2n1, o2n2, o3n1, o3n2, o4n1);
 
-				/* update filters/volumes */
 				if (voice->ecount != 0)
 				{
 					update_envelopes(voice, 1);
 					lvol = volume_lookup[voice->lvol >> 4];
 					rvol = volume_lookup[voice->rvol >> 4];
+					k1_val = (INT32)(voice->k1 >> 2);
+					k2_val = (INT32)(voice->k2 >> 2);
 				}
 
-				/* apply volumes and add */
 				*lbuffer++ += (val1 * lvol) >> 11;
 				*rbuffer++ += (val1 * rvol) >> 11;
 
-				/* check for loop end */
 				check_for_end_reverse(voice, accum);
 			}
 		}
@@ -725,10 +859,18 @@ reverse:
 
 	/* if we stopped, process any additional envelope */
 alldone:
+	voice->o1n1 = o1n1; voice->o2n1 = o2n1; voice->o2n2 = o2n2;
+	voice->o3n1 = o3n1; voice->o3n2 = o3n2; voice->o4n1 = o4n1;
 	voice->accum = accum;
 	if (samples > 0 && voice->ecount != 0)
 		update_envelopes(voice, samples);
 }
+#undef ES5506_PCM_FWD_LOOP
+#undef ES5506_ULAW_FWD_LOOP
+#undef ES5506_FILT_0
+#undef ES5506_FILT_LP3
+#undef ES5506_FILT_LP4
+#undef ES5506_FILT_LP34
 
 
 
@@ -2052,13 +2194,37 @@ static INLINE void es5505_reg_write_test(struct ES5506Chip *chip, struct ES5506V
 }
 
 
+static INLINE void es5505_maybe_sync(struct ES5506Chip *chip, UINT32 min_cycles)
+{
+	if (cpu_getactivecpu() >= 0)
+	{
+		UINT32 now = activecpu_gettotalcycles();
+		if ((UINT32)(now - chip->last_sync_cycle) < min_cycles)
+			return;
+		chip->last_sync_cycle = now;
+	}
+	stream_update(chip->stream, 0);
+}
+
 static void es5505_reg_write(struct ES5506Chip *chip, offs_t offset, data16_t data, data16_t mem_mask)
 {
 	struct ES5506Voice *voice = &chip->voice[chip->current_page & 0x1f];
 
-	/* PAGE select and read-only IRQV writes do not affect audio synthesis */
+	/* Throttle per-write stream_update (~4.1ms at 16MHz, ~4 syncs/frame) to eliminate
+	 * redundant sound_scalebufferpos() + tiny-chunk updates on PS3. */
 	if (offset != 0x0f && offset != 0x0e)
-		stream_update(chip->stream, 0);
+	{
+		if (offset == 0x0d)
+		{
+			if (cpu_getactivecpu() >= 0)
+				chip->last_sync_cycle = activecpu_gettotalcycles();
+			stream_update(chip->stream, 0);
+		}
+		else if (chip->current_page < 0x40 && (offset == 0x00 || !(voice->control & CONTROL_STOPMASK)))
+		{
+			es5505_maybe_sync(chip, 66000);
+		}
+	}
 
 	/* switch off the page and register */
 	if (chip->current_page < 0x20)
@@ -2271,14 +2437,21 @@ static data16_t es5505_reg_read(struct ES5506Chip *chip, offs_t offset)
 		fprintf(eslog, "read from %02x/%02x -> ", chip->current_page, offset);
 #endif
 
-	/* Only force stream_update when reading dynamic voice/IRQ state:
-	 * PAGE, static voice parameters (low page 0x01..0x09, 0x0d), and
-	 * Taito F3 stopped-voice ROM readback (high page O1(n-1)) don't need it. */
-	if (offset == 0x0e ||
-		(chip->current_page < 0x20 && (offset == 0x00 || offset == 0x0a || offset == 0x0b)) ||
-		(chip->current_page >= 0x20 && chip->current_page < 0x40 &&
-			(offset == 0x00 || (offset >= 0x01 && offset <= 0x06 && !(voice->control & CONTROL_STOPMASK)))))
-		stream_update(chip->stream, 0);
+	/* Only force stream_update when reading dynamic active voice/IRQ state, throttled
+	 * when no voice IRQ callback is hooked (e.g. Taito F3). */
+	if (offset == 0x0e)
+	{
+		if (chip->irq_callback)
+			stream_update(chip->stream, 0);
+		else
+			es5505_maybe_sync(chip, 33000);
+	}
+	else if (!(voice->control & CONTROL_STOPMASK) &&
+		((chip->current_page < 0x20 && (offset == 0x00 || offset == 0x0a || offset == 0x0b)) ||
+		 (chip->current_page >= 0x20 && chip->current_page < 0x40 && offset <= 0x06)))
+	{
+		es5505_maybe_sync(chip, 33000);
+	}
 
 	/* switch off the page and register */
 	if (chip->current_page < 0x20)
