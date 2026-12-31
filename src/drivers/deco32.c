@@ -2092,7 +2092,7 @@ MACHINE_DRIVER_END
 static MACHINE_DRIVER_START( tattass )
 
 	/* basic machine hardware */
-	MDRV_CPU_ADD(ARM, 28000000/4) /* Unconfirmed */
+	MDRV_CPU_ADD(ARM, 28000000/2) /* 14 MHz: avoids 30Hz fight slowdown (MAME ID 03179) while staying PS3-friendly */
 	MDRV_CPU_MEMORY(tattass_readmem,tattass_writemem)
 	MDRV_CPU_VBLANK_INT(deco32_vbl_interrupt,1)
 
@@ -3084,7 +3084,7 @@ static READ32_HANDLER( tattass_skip )
 	int left=cycles_left_to_run();
 	data32_t ret=deco32_ram[0];
 
-	if (activecpu_get_pc()==0x1c5ec && left>32) {
+	if ((activecpu_get_pc() & 0x03fffffc) == 0x1c5ec && left > 32) {
 		/*logerror("%08x (%08x): CPU Spin - %d cycles left this frame ran %d (%d)\n",activecpu_get_pc(),ret,cycles_left_to_run(),cycles_currently_ran(),cycles_left_to_run()+cycles_currently_ran());*/
 		cpu_spinuntil_int();
 	}
