@@ -12,6 +12,8 @@ data32_t *deco32_ace_ram;
 static int deco32_ace_ram_dirty, has_ace_ram;
 
 static data8_t *dirty_palette;
+static int dirty_pal_min = 0x7fffffff;
+static int dirty_pal_max = -1;
 static struct tilemap *pf1_tilemap,*pf1a_tilemap,*pf2_tilemap,*pf3_tilemap,*pf4_tilemap;
 static int deco32_pf1_bank,deco32_pf2_bank,deco32_pf3_bank,deco32_pf4_bank;
 static int deco32_pf1_flip,deco32_pf2_flip,deco32_pf3_flip,deco32_pf4_flip;
@@ -180,24 +182,34 @@ WRITE32_HANDLER( deco32_buffered_palette_w )
 {
 	COMBINE_DATA(&paletteram32[offset]);
 	dirty_palette[offset]=1;
+	if ((int)offset < dirty_pal_min) dirty_pal_min = (int)offset;
+	if ((int)offset > dirty_pal_max) dirty_pal_max = (int)offset;
 }
 
 WRITE32_HANDLER( deco32_palette_dma_w )
 {
 	const int m=Machine->drv->total_colors;
-	int r,g,b,i;
+	int r,g,b,i,hi;
 
-	for (i=0; i<m; i++) {
+	if (dirty_pal_max < dirty_pal_min)
+		return;
+	hi = dirty_pal_max;
+	if (hi >= m) hi = m - 1;
+
+	for (i=dirty_pal_min; i<=hi; i++) {
 		if (dirty_palette[i]) {
+			data32_t v = paletteram32[i];
 			dirty_palette[i]=0;
 
-			b = (paletteram32[i] >>16) & 0xff;
-			g = (paletteram32[i] >> 8) & 0xff;
-			r = (paletteram32[i] >> 0) & 0xff;
+			b = (v >>16) & 0xff;
+			g = (v >> 8) & 0xff;
+			r = (v >> 0) & 0xff;
 
 			palette_set_color(i,r,g,b);
 		}
 	}
+	dirty_pal_min = 0x7fffffff;
+	dirty_pal_max = -1;
 }
 
 /******************************************************************************/
@@ -467,78 +479,101 @@ static void nslasher_draw_sprites(struct mame_bitmap *bitmap, const data32_t *sp
 }
 
 
+static INLINE void tattass_draw_one_sprite(struct mame_bitmap *bitmap, const struct GfxElement *gfx,
+		const data32_t *spritedata, int offs, int gfxbank, int frame_odd,
+		int min_x, int max_x, int min_y, int max_y)
+{
+	int x, y, sprite, colour, multi, fx, fy, inc, pri, trans;
+	int yraw = spritedata[offs];
+	int xraw;
+
+	if ((yraw & 0x1000) && frame_odd)
+		return;
+
+	xraw = spritedata[offs + 2];
+	x = xraw & 0x01ff;
+	if (x >= 320) x -= 512;
+	if (x > max_x || x + 15 < min_x)
+		return;
+
+	multi = (1 << ((yraw & 0x0600) >> 9)) - 1;	/* 1x, 2x, 4x, 8x height */
+	y = yraw & 0x01ff;
+	if (y >= 256) y -= 512;
+	if (y > max_y || y + (multi << 4) + 15 < min_y)
+		return;
+
+	sprite = spritedata[offs + 1] & 0xffff;
+	colour = (xraw >> 9) & 0xf;
+	trans  = (gfxbank == 4 && (yraw & 0x8000)) ? TRANSPARENCY_ALPHA : TRANSPARENCY_PEN;
+
+	if (gfxbank == 4)
+		pri = (xraw & 0x4000) ? 32 : 128;
+	else
+		pri = (xraw & 0x4000) ? 64 : 8;
+
+	fx = (yraw & 0x2000) ? 0 : 1;
+	fy = (yraw & 0x4000) ? 0 : 1;
+
+	sprite &= ~multi;
+	if (yraw & 0x4000)
+		inc = -1;
+	else
+	{
+		sprite += multi;
+		inc = 1;
+	}
+
+	while (multi >= 0)
+	{
+		int ty = y + (multi << 4);
+		if (ty <= max_y && ty + 15 >= min_y)
+		{
+			deco16_pdrawgfx(bitmap, gfx,
+					sprite - multi * inc,
+					colour,
+					fx, fy,
+					x, ty,
+					&Machine->visible_area, trans, 0, pri, 1 << gfxbank, 1);
+		}
+		multi--;
+	}
+}
+
 static void tattass_drawsprites(struct mame_bitmap *bitmap, const data32_t *spritedata, int gfxbank, int mask)
 {
 	int offs;
+	const struct GfxElement *gfx = Machine->gfx[gfxbank];
+	int frame_odd = cpu_getcurrentframe() & 1;
+	int min_x = Machine->visible_area.min_x;
+	int max_x = Machine->visible_area.max_x;
+	int min_y = Machine->visible_area.min_y;
+	int max_y = Machine->visible_area.max_y;
 
-	for (offs = 0x400 - 4; offs >= 0; offs -=4)
+	if (gfxbank == 4 && mask == 0)
 	{
-		int x,y,sprite,colour,multi,fx,fy,inc,flash,mult,pri=0;
-		int trans;
+		/* Single 256-slot scan for bank 4: draw opaque sprites immediately and
+		 * record alpha sprite offsets for a compact second pass. */
+		int alpha_offs[256];
+		int alpha_cnt = 0;
+		int i;
 
-		sprite = spritedata[offs+1] & 0xffff;
-
-		y = spritedata[offs];
-		flash=y&0x1000;
-		if (flash && (cpu_getcurrentframe() & 1)) continue;
-
-		trans=TRANSPARENCY_PEN;
-		x = spritedata[offs+2];
-		colour = (x >>9) & 0xf;
-
-		if (gfxbank==4) {
-			if ((y&0x8000)!=mask) /* Defer alpha until last (seperate pass) */
-				continue;
-
-			if (y&0x8000)
-				trans=TRANSPARENCY_ALPHA;
-
-			if (x&0x4000)
-				pri=32; /* Behind other sprites, above all playfields */
-			else
-				pri=128; /* Above other sprites, above all playfields */
-		}
-		else {
-			if (x&0x4000)
-				pri=64; /* Above top playfield */
-			else
-				pri=8; /* Behind top playfield */
-		}
-
-		fx = y & 0x2000;
-		fy = y & 0x4000;
-		multi = (1 << ((y & 0x0600) >> 9)) - 1;	/* 1x, 2x, 4x, 8x height */
-
-		x = x & 0x01ff;
-		y = y & 0x01ff;
-		if (x >= 320) x -= 512;
-		if (y >= 256) y -= 512;
-
-		sprite &= ~multi;
-		if (fy)
-			inc = -1;
-		else
+		for (offs = 0x400 - 4; offs >= 0; offs -= 4)
 		{
-			sprite += multi;
-			inc = 1;
+			if (spritedata[offs] & 0x8000)
+				alpha_offs[alpha_cnt++] = offs;
+			else
+				tattass_draw_one_sprite(bitmap, gfx, spritedata, offs, 4, frame_odd, min_x, max_x, min_y, max_y);
 		}
+		for (i = 0; i < alpha_cnt; i++)
+			tattass_draw_one_sprite(bitmap, gfx, spritedata, alpha_offs[i], 4, frame_odd, min_x, max_x, min_y, max_y);
+		return;
+	}
 
-		mult=+16;/*todo*/
-
-		if (fx) fx=0; else fx=1;
-		if (fy) fy=0; else fy=1;
-
-		while (multi >= 0)
-		{
-			deco16_pdrawgfx(bitmap,Machine->gfx[gfxbank],
-					sprite - multi * inc,
-					colour,
-					fx,fy,
-					x,y + mult * multi,
-					&Machine->visible_area,trans,0,pri,1<<gfxbank,1);
-
-			multi--;
-		}
+	for (offs = 0x400 - 4; offs >= 0; offs -= 4)
+	{
+		if (gfxbank == 4 && ((spritedata[offs] & 0x8000) != (data32_t)mask))
+			continue;
+		tattass_draw_one_sprite(bitmap, gfx, spritedata, offs, gfxbank, frame_odd, min_x, max_x, min_y, max_y);
 	}
 }
 
@@ -1098,6 +1133,8 @@ VIDEO_START( dragngun )
 	tilemap_set_transparent_pen(pf3_tilemap,0);
 	tilemap_set_transparent_pen(pf1a_tilemap,0);
 	memset(dirty_palette,0,4096);
+	dirty_pal_min = 0x7fffffff;
+	dirty_pal_max = -1;
 
 	deco32_pf2_colourbank=deco32_pf4_colourbank=0;
 
@@ -1125,6 +1162,8 @@ VIDEO_START( lockload )
 	tilemap_set_transparent_pen(pf3_tilemap,0);
 	tilemap_set_transparent_pen(pf1a_tilemap,0);
 	memset(dirty_palette,0,4096);
+	dirty_pal_min = 0x7fffffff;
+	dirty_pal_max = -1;
 
 	deco32_pf2_colourbank=deco32_pf4_colourbank=0;
 
@@ -1150,6 +1189,8 @@ VIDEO_START( tattass )
 	tilemap_set_transparent_pen(pf2_tilemap,0);
 	tilemap_set_transparent_pen(pf3_tilemap,0);
 	memset(dirty_palette,0,4096);
+	dirty_pal_min = 0x7fffffff;
+	dirty_pal_max = -1;
 
 	deco32_raster_display_list=0;
 	deco32_pf4_colourbank=16;
@@ -1176,6 +1217,8 @@ VIDEO_START( nslasher )
 	tilemap_set_transparent_pen(pf2_tilemap,0);
 	tilemap_set_transparent_pen(pf3_tilemap,0);
 	memset(dirty_palette,0,4096);
+	dirty_pal_min = 0x7fffffff;
+	dirty_pal_max = -1;
 
 	deco32_raster_display_list=0;
 	deco32_pf2_colourbank=16;
@@ -1267,37 +1310,45 @@ static void combined_tilemap_draw(struct mame_bitmap *bitmap)
 {
 	const struct mame_bitmap *bitmap0 = tilemap_get_pixmap(pf3_tilemap);
 	const struct mame_bitmap *bitmap1 = tilemap_get_pixmap(pf4_tilemap);
-	int x,y,p;
+	const pen_t *pens = &Machine->pens[0x200];
+	int y;
 
 	const data16_t width_mask=0x3ff;
 	const data16_t height_mask=0x1ff;
 	const data16_t y_src=deco32_pf34_control[2];
-/*	const data32_t *rows=deco32_pf3_rowscroll;*/
-
-	const data16_t *bitmap0_y;
-	const data16_t *bitmap1_y;
-	data32_t *bitmap2_y;
-
-	data16_t x_src;
+	const data16_t x_base=deco32_pf34_control[1];
 
 	for (y=8; y<248; y++) {
 		const int py=(y_src+y)&height_mask;
+		const data16_t *bitmap0_y = (const data16_t *)bitmap0->line[py];
+		const data16_t *bitmap1_y = (const data16_t *)bitmap1->line[py];
+		data32_t *dst = (data32_t *)bitmap->line[y];
+		int x_src = (x_base + deco32_pf3_rowscroll[py]) & width_mask;
+		int rem = 320;
 
-		bitmap0_y=bitmap0->line[py];
-		bitmap1_y=bitmap1->line[py];
-		bitmap2_y=bitmap->line[y];
+		while (rem > 0) {
+			int span = 1024 - x_src;
+			const data16_t *s0 = bitmap0_y + x_src;
+			const data16_t *s1 = bitmap1_y + x_src;
+			if (span > rem) span = rem;
+			rem -= span;
+			x_src = (x_src + span) & width_mask;
 
-		/* Todo:  Should add row enable, and col scroll, but never used as far as I can see */
-		x_src=(deco32_pf34_control[1] + deco32_pf3_rowscroll[py])&width_mask;
-
-		for (x=0; x<320; x++) {
-
-			/* 0x200 is palette base for this tilemap */
-			p = 0x200 +((bitmap0_y[x_src]&0xf) | ((bitmap0_y[x_src]&0x30)<<4) | ((bitmap1_y[x_src]&0xf)<<4));
-
-			bitmap2_y[x]=Machine->pens[p];
-
-			x_src=(x_src+1)&width_mask;
+			while (span >= 4) {
+				data16_t a0 = s0[0], a1 = s0[1], a2 = s0[2], a3 = s0[3];
+				dst[0] = pens[(a0 & 0xf) | ((a0 & 0x30) << 4) | ((s1[0] & 0xf) << 4)];
+				dst[1] = pens[(a1 & 0xf) | ((a1 & 0x30) << 4) | ((s1[1] & 0xf) << 4)];
+				dst[2] = pens[(a2 & 0xf) | ((a2 & 0x30) << 4) | ((s1[2] & 0xf) << 4)];
+				dst[3] = pens[(a3 & 0xf) | ((a3 & 0x30) << 4) | ((s1[3] & 0xf) << 4)];
+				s0 += 4;
+				s1 += 4;
+				dst += 4;
+				span -= 4;
+			}
+			while (span--) {
+				data16_t a0 = *s0++;
+				*dst++ = pens[(a0 & 0xf) | ((a0 & 0x30) << 4) | ((*s1++ & 0xf) << 4)];
+			}
 		}
 	}
 }
@@ -1546,8 +1597,7 @@ VIDEO_UPDATE( tattass )
 	tilemap_draw(bitmap,cliprect,pf2_tilemap,0,16);
 
 	tattass_drawsprites(bitmap,buffered_spriteram32,3,0);
-	tattass_drawsprites(bitmap,buffered_spriteram32_2,4,0);
-	tattass_drawsprites(bitmap,buffered_spriteram32_2,4,0x8000); /* Alpha pass after all other sprites have been drawn */
+	tattass_drawsprites(bitmap,buffered_spriteram32_2,4,0); /* Draws opaque + deferred alpha pass in one scan */
 
 	tilemap_draw(bitmap,cliprect,pf1_tilemap,0,0);
 }
