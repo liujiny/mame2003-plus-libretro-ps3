@@ -58,7 +58,7 @@ enum
 /* 16 processor registers are visible at any given time,
  * banked depending on processor mode.
  */
-static const int sRegisterTable[kNumModes][16] =
+static const UINT8 sRegisterTable[kNumModes][16] =
 {
 	{ /* USR */
 		eR0,eR1,eR2,eR3,eR4,eR5,eR6,eR7,
@@ -233,36 +233,77 @@ static ARM_REGS arm;
 
 int arm_ICount;
 
+static const UINT8 *arm_fast_rom_base;
+static offs_t arm_fast_rom_end;
+static UINT8 *arm_fast_ram_base;
+static offs_t arm_fast_ram_origin;
+static offs_t arm_fast_ram_start;
+static offs_t arm_fast_ram_end;
+
+void arm_set_fast_rom(const UINT8 *base, offs_t end)
+{
+	arm_fast_rom_base = base;
+	arm_fast_rom_end = base ? end : 0;
+}
+
+void arm_set_fast_ram(UINT8 *base, offs_t origin, offs_t start, offs_t end)
+{
+	arm_fast_ram_base = base;
+	arm_fast_ram_origin = origin;
+	arm_fast_ram_start = base ? start : 0;
+	arm_fast_ram_end = base ? end : 0;
+}
+
 /* Prototypes */
-static void HandleALU( data32_t insn);
+static INLINE void HandleALU( data32_t insn);
 static void HandleMul( data32_t insn);
-static void HandleBranch( data32_t insn);
-static void HandleMemSingle( data32_t insn);
-static void HandleMemBlock( data32_t insn);
+static INLINE void HandleBranch( data32_t insn);
+static INLINE void HandleMemSingle( data32_t insn);
+static INLINE int HandleMemBlock( data32_t insn);
 static void HandleCoPro( data32_t insn);
-static data32_t decodeShift( data32_t insn, data32_t *pCarry);
+static INLINE data32_t decodeShift( data32_t insn, data32_t *pCarry);
 static void arm_check_irq_state(void);
 
 /***************************************************************************/
 
 static INLINE void cpu_write32( int addr, data32_t data )
 {
+	offs_t a = (offs_t)addr & ADDRESS_MASK;
 	/* Unaligned writes are treated as normal writes */
-	cpu_writemem26ledw_dword(addr&ADDRESS_MASK,data);
+	if (arm_fast_ram_base && a >= arm_fast_ram_start && a < arm_fast_ram_end)
+	{
+		*(data32_t *)(arm_fast_ram_base + ((a - arm_fast_ram_origin) & ~3u)) = data;
+		return;
+	}
+	cpu_writemem26ledw_dword(a, data);
 	if (ARM_DEBUG_CORE && addr&3) log_cb(RETRO_LOG_DEBUG, LOGPRE "%08x: Unaligned write %08x\n",R15,addr);
 }
 
 static INLINE void cpu_write8( int addr, data8_t data )
 {
-	cpu_writemem26ledw(addr,data);
+	offs_t a = (offs_t)addr & 0x03ffffffu;
+	if (arm_fast_ram_base && a >= arm_fast_ram_start && a < arm_fast_ram_end)
+	{
+		arm_fast_ram_base[BYTE4_XOR_LE(a - arm_fast_ram_origin)] = data;
+		return;
+	}
+	cpu_writemem26ledw(a, data);
 }
 
 static INLINE data32_t cpu_read32( int addr )
 {
-	data32_t result = cpu_readmem26ledw_dword(addr&ADDRESS_MASK);
+	offs_t a = (offs_t)addr & ADDRESS_MASK;
+	data32_t result;
+
+	if (arm_fast_ram_base && a >= arm_fast_ram_start && a < arm_fast_ram_end)
+		result = *(const data32_t *)(arm_fast_ram_base + ((a - arm_fast_ram_origin) & ~3u));
+	else if (arm_fast_rom_base && a < arm_fast_rom_end)
+		result = *(const data32_t *)(arm_fast_rom_base + (a & ~3u));
+	else
+		result = cpu_readmem26ledw_dword(a);
 
 	/* Unaligned reads rotate the word, they never combine words */
-	if (addr&3) {
+	if (UNEXPECTED(addr&3)) {
 		if (ARM_DEBUG_CORE && addr&1)
 			log_cb(RETRO_LOG_DEBUG, LOGPRE "%08x: Unaligned byte read %08x\n",R15,addr);
 
@@ -279,7 +320,12 @@ static INLINE data32_t cpu_read32( int addr )
 
 static INLINE data8_t cpu_read8( int addr )
 {
-	return cpu_readmem26ledw(addr);
+	offs_t a = (offs_t)addr & 0x03ffffffu;
+	if (arm_fast_ram_base && a >= arm_fast_ram_start && a < arm_fast_ram_end)
+		return arm_fast_ram_base[BYTE4_XOR_LE(a - arm_fast_ram_origin)];
+	if (arm_fast_rom_base && a < arm_fast_rom_end)
+		return arm_fast_rom_base[BYTE4_XOR_LE(a)];
+	return cpu_readmem26ledw(a);
 }
 
 static INLINE data32_t ARM_FETCH_OP( offs_t addr )
@@ -293,12 +339,17 @@ static INLINE data32_t ARM_FETCH_OP( offs_t addr )
 
 static INLINE data32_t GetRegister( int rIndex )
 {
+	if ((R15 & 3) == 0 || rIndex < 8)
+		return arm.sArmRegister[rIndex];
 	return arm.sArmRegister[sRegisterTable[MODE][rIndex]];
 }
 
 static INLINE void SetRegister( int rIndex, data32_t value )
 {
-	arm.sArmRegister[sRegisterTable[MODE][rIndex]] = value;
+	if ((R15 & 3) == 0 || rIndex < 8)
+		arm.sArmRegister[rIndex] = value;
+	else
+		arm.sArmRegister[sRegisterTable[MODE][rIndex]] = value;
 }
 
 /***************************************************************************/
@@ -314,86 +365,119 @@ void arm_reset(void *param)
 
 void arm_exit(void)
 {
-	/* nothing to do here */
+	arm_fast_rom_base = NULL;
+	arm_fast_rom_end = 0;
+	arm_fast_ram_base = NULL;
+	arm_fast_ram_origin = 0;
+	arm_fast_ram_start = 0;
+	arm_fast_ram_end = 0;
 }
 
 int arm_execute( int cycles )
 {
 	data32_t pc;
 	data32_t insn;
+	offs_t op_min, op_max;
+	const UINT8 *op_rom;
 
 	arm_ICount = cycles;
 	change_pc26ledw(R15 & ADDRESS_MASK);
+	op_min = OP_MEM_MIN;
+	op_max = OP_MEM_MAX;
+	op_rom = OP_ROM;
 	do
 	{
+		offs_t addr;
 
 #ifdef MAME_DEBUG
 		if (mame_debug)
 			MAME_Debug();
 #endif
 
-		/* load instruction */
+		/* load instruction (fast local OP_ROM range cache) */
 		pc = R15;
-		insn = ARM_FETCH_OP( pc & ADDRESS_MASK );
-
-		switch (insn >> INSN_COND_SHIFT)
+		addr = pc & ADDRESS_MASK;
+		if (!UNEXPECTED(addr < op_min || addr > op_max))
 		{
-		case COND_EQ:
-			if (Z_IS_CLEAR(pc)) goto L_Next;
-			break;
-		case COND_NE:
-			if (Z_IS_SET(pc)) goto L_Next;
-			break;
-		case COND_CS:
-			if (C_IS_CLEAR(pc)) goto L_Next;
-			break;
-		case COND_CC:
-			if (C_IS_SET(pc)) goto L_Next;
-			break;
-		case COND_MI:
-			if (N_IS_CLEAR(pc)) goto L_Next;
-			break;
-		case COND_PL:
-			if (N_IS_SET(pc)) goto L_Next;
-			break;
-		case COND_VS:
-			if (V_IS_CLEAR(pc)) goto L_Next;
-			break;
-		case COND_VC:
-			if (V_IS_SET(pc)) goto L_Next;
-			break;
-		case COND_HI:
-			if (C_IS_CLEAR(pc) || Z_IS_SET(pc)) goto L_Next;
-			break;
-		case COND_LS:
-			if (C_IS_SET(pc) && Z_IS_CLEAR(pc)) goto L_Next;
-			break;
-		case COND_GE:
-			if (!(pc & N_MASK) != !(pc & V_MASK)) goto L_Next; /* Use x ^ (x >> ...) method */
-			break;
-		case COND_LT:
-			if (!(pc & N_MASK) == !(pc & V_MASK)) goto L_Next;
-			break;
-		case COND_GT:
-			if (Z_IS_SET(pc) || (!(pc & N_MASK) != !(pc & V_MASK))) goto L_Next;
-			break;
-		case COND_LE:
-			if (Z_IS_CLEAR(pc) && (!(pc & N_MASK) == !(pc & V_MASK))) goto L_Next;
-			break;
-		case COND_NV:
-			goto L_Next;
+			insn = *(const data32_t *)(op_rom + addr);
+		}
+		else
+		{
+			change_pc26ledw(addr);
+			op_min = OP_MEM_MIN;
+			op_max = OP_MEM_MAX;
+			op_rom = OP_ROM;
+			if (addr >= op_min && addr <= op_max)
+				insn = *(const data32_t *)(op_rom + addr);
+			else
+				insn = cpu_readmem26ledw_dword(addr);
+		}
+
+		/* ~85-90% of ARM instructions are unconditional (COND_AL = 0xe) */
+		if (UNEXPECTED((insn & 0xf0000000u) != 0xe0000000u))
+		{
+			switch (insn >> INSN_COND_SHIFT)
+			{
+			case COND_EQ:
+				if (Z_IS_CLEAR(pc)) goto L_Next;
+				break;
+			case COND_NE:
+				if (Z_IS_SET(pc)) goto L_Next;
+				break;
+			case COND_CS:
+				if (C_IS_CLEAR(pc)) goto L_Next;
+				break;
+			case COND_CC:
+				if (C_IS_SET(pc)) goto L_Next;
+				break;
+			case COND_MI:
+				if (N_IS_CLEAR(pc)) goto L_Next;
+				break;
+			case COND_PL:
+				if (N_IS_SET(pc)) goto L_Next;
+				break;
+			case COND_VS:
+				if (V_IS_CLEAR(pc)) goto L_Next;
+				break;
+			case COND_VC:
+				if (V_IS_SET(pc)) goto L_Next;
+				break;
+			case COND_HI:
+				if (C_IS_CLEAR(pc) || Z_IS_SET(pc)) goto L_Next;
+				break;
+			case COND_LS:
+				if (C_IS_SET(pc) && Z_IS_CLEAR(pc)) goto L_Next;
+				break;
+			case COND_GE:
+				if (!(pc & N_MASK) != !(pc & V_MASK)) goto L_Next;
+				break;
+			case COND_LT:
+				if (!(pc & N_MASK) == !(pc & V_MASK)) goto L_Next;
+				break;
+			case COND_GT:
+				if (Z_IS_SET(pc) || (!(pc & N_MASK) != !(pc & V_MASK))) goto L_Next;
+				break;
+			case COND_LE:
+				if (Z_IS_CLEAR(pc) && (!(pc & N_MASK) == !(pc & V_MASK))) goto L_Next;
+				break;
+			case COND_NV:
+				goto L_Next;
+			}
 		}
 		/* Condition satisfied, so decode the instruction */
-		if ((insn & 0x0fc000f0u) == 0x00000090u)	/* Multiplication */
+		if (!(insn & 0x0c000000u)) /* Data processing / Multiply */
 		{
-			HandleMul(insn);
-			R15 += 4;
-			arm_ICount -= 4;
-		}
-		else if (!(insn & 0x0c000000u)) /* Data processing */
-		{
-			HandleALU(insn);
-			arm_ICount -= ((((insn >> 12) & 0xf) == 15) ? 3 : 1);
+			if (UNEXPECTED((insn & 0x0fc000f0u) == 0x00000090u)) /* Multiplication */
+			{
+				HandleMul(insn);
+				R15 += 4;
+				arm_ICount -= 4;
+			}
+			else
+			{
+				HandleALU(insn);
+				arm_ICount -= ((((insn >> 12) & 0xf) == 15) ? 3 : 1);
+			}
 		}
 		else if ((insn & 0x0c000000u) == 0x04000000u) /* Single data access */
 		{
@@ -404,26 +488,19 @@ int arm_execute( int cycles )
 			else
 				arm_ICount -= 2;
 		}
-		else if ((insn & 0x0e000000u) == 0x08000000u ) /* Block data access */
-		{
-			data32_t mask = insn & 0xffffu;
-			int nregs = 0;
-			HandleMemBlock(insn);
-			R15 += 4;
-			while (mask)
-			{
-				mask &= mask - 1;
-				nregs++;
-			}
-			if (insn & INSN_BDT_L)
-				arm_ICount -= nregs + ((insn & 0x8000u) ? 4 : 2);
-			else
-				arm_ICount -= nregs + 1;
-		}
 		else if ((insn & 0x0e000000u) == 0x0a000000u)	/* Branch */
 		{
 			HandleBranch(insn);
 			arm_ICount -= 3;
+		}
+		else if ((insn & 0x0e000000u) == 0x08000000u ) /* Block data access */
+		{
+			int nregs = HandleMemBlock(insn);
+			R15 += 4;
+			if (insn & INSN_BDT_L)
+				arm_ICount -= nregs + ((insn & 0x8000u) ? 4 : 2);
+			else
+				arm_ICount -= nregs + 1;
 		}
 		else if ((insn & 0x0f000000u) == 0x0e000000u)	/* Coprocessor */
 		{
@@ -447,7 +524,8 @@ int arm_execute( int cycles )
 			R15 += 4;
 		}
 
-		arm_check_irq_state();
+		if (UNEXPECTED(arm.pendingIrq | arm.pendingFiq))
+			arm_check_irq_state();
 	} while( arm_ICount > 0 );
 
 	return cycles - arm_ICount;
@@ -748,6 +826,13 @@ void arm_init(void)
 	int cpu = cpu_getactivecpu(),i;
 	char buf[8];
 
+	arm_fast_rom_base = NULL;
+	arm_fast_rom_end = 0;
+	arm_fast_ram_base = NULL;
+	arm_fast_ram_origin = 0;
+	arm_fast_ram_start = 0;
+	arm_fast_ram_end = 0;
+
 	for (i=0; i<kNumRegisters; i++) {
 		sprintf(buf,"R%d",i);
 		state_save_register_UINT32("arm", cpu, buf, &arm.sArmRegister[i], 4);
@@ -760,7 +845,7 @@ void arm_init(void)
 
 /***************************************************************************/
 
-static void HandleBranch(  data32_t insn )
+static INLINE void HandleBranch(  data32_t insn )
 {
 	data32_t off = (insn & INSN_BRANCH) << 2;
 
@@ -781,7 +866,7 @@ static void HandleBranch(  data32_t insn )
 	}
 }
 
-static void HandleMemSingle( data32_t insn )
+static INLINE void HandleMemSingle( data32_t insn )
 {
 	data32_t rn, rnv, off, rd;
 
@@ -851,7 +936,8 @@ static void HandleMemSingle( data32_t insn )
 		{
 			if (rd == eR15)
 			{
-				R15 = (READ32(rnv) & ADDRESS_MASK) | (R15 & PSR_MASK) | (R15 & MODE_MASK);
+				data32_t v = READ32(rnv);
+				R15 = (v & ADDRESS_MASK) | (R15 & PSR_MASK) | (R15 & MODE_MASK);
 				/*
                 The docs are explicit in that the bottom bits should be masked off
                 when writing to R15 in this way, however World Cup Volleyball 95 has
@@ -860,7 +946,7 @@ static void HandleMemSingle( data32_t insn )
 
                 In other cases, 4 is subracted from R15 here to account for pipelining.
                 */
-				if ((READ32(rnv)&3)==0)
+				if ((v&3)==0)
 					R15 -= 4;
 			}
 			else
@@ -963,7 +1049,7 @@ static void HandleMemSingle( data32_t insn )
                      | (((sc) != 0) << C_BIT)) + 4; \
   else R15 += 4;
 
-static void HandleALU( data32_t insn )
+static INLINE void HandleALU( data32_t insn )
 {
 	data32_t op2, sc=0, rd, rn, opcode;
 	data32_t by, rdn;
@@ -988,6 +1074,16 @@ static void HandleALU( data32_t insn )
 			op2 = insn & INSN_OP2;
 			sc = R15 & C_MASK;
 		}
+	}
+	else if ((insn & 0x00000ff0u) == 0)
+	{
+		/* Unshifted register fast path */
+		data32_t rm_idx = insn & INSN_OP2_RM;
+		op2 = GetRegister(rm_idx);
+		if (UNEXPECTED(rm_idx == 15))
+			op2 += 8;
+		if (insn & INSN_S && (opcode & 4) == 4)
+			sc = R15 & C_MASK;
 	}
 	else
 	{
@@ -1016,7 +1112,7 @@ static void HandleALU( data32_t insn )
 	}
 
 	/* Perform the operation */
-	switch ((insn & INSN_OPCODE) >> INSN_OPCODE_SHIFT)
+	switch (opcode)
 	{
 	/* Arithmetic operations */
 	case OPCODE_SBC:
@@ -1172,9 +1268,9 @@ static int loadInc ( data32_t pat, data32_t rbv, data32_t s)
 	int i,result;
 
 	result = 0;
-	for( i=0; i<16; i++ )
+	for( i=0; pat; i++, pat >>= 1 )
 	{
-		if( (pat>>i)&1 )
+		if( pat & 1 )
 		{
 			if (i==15) {
 				if (s) /* Pull full contents from stack */
@@ -1195,10 +1291,11 @@ static int loadDec( data32_t pat, data32_t rbv, data32_t s, data32_t* deferredR1
 	int i,result;
 
 	result = 0;
-	for( i=15; i>=0; i-- )
+	for( i=15; i>=0 && pat; i-- )
 	{
 		if( (pat>>i)&1 )
 		{
+			pat &= ~(1u << i);
 			if (i==15) {
 				*defer=1;
 				if (s) /* Pull full contents from stack */
@@ -1219,9 +1316,9 @@ static int storeInc( data32_t pat, data32_t rbv)
 	int i,result;
 
 	result = 0;
-	for( i=0; i<16; i++ )
+	for( i=0; pat; i++, pat >>= 1 )
 	{
-		if( (pat>>i)&1 )
+		if( pat & 1 )
 		{
 			if (ARM_DEBUG_CORE && i==15) /* R15 is plus 12 from address of STM */
 				log_cb(RETRO_LOG_DEBUG, LOGPRE "%08x: StoreInc on R15\n",R15);
@@ -1238,10 +1335,11 @@ static int storeDec( data32_t pat, data32_t rbv)
 	int i,result;
 
 	result = 0;
-	for( i=15; i>=0; i-- )
+	for( i=15; i>=0 && pat; i-- )
 	{
 		if( (pat>>i)&1 )
 		{
+			pat &= ~(1u << i);
 			if (ARM_DEBUG_CORE && i==15) /* R15 is plus 12 from address of STM */
 				log_cb(RETRO_LOG_DEBUG, LOGPRE "%08x: StoreDec on R15\n",R15);
 
@@ -1252,7 +1350,7 @@ static int storeDec( data32_t pat, data32_t rbv)
 	return result;
 } /* storeDec */
 
-static void HandleMemBlock( data32_t insn)
+static INLINE int HandleMemBlock( data32_t insn)
 {
 	data32_t rb = (insn & INSN_RN) >> INSN_RN_SHIFT;
 	data32_t rbp = GetRegister(rb);
@@ -1365,6 +1463,7 @@ static void HandleMemBlock( data32_t insn)
 		if( insn & (1<<eR15) )
 			R15 -= 12;
 	}
+	return result;
 } /* HandleMemBlock */
 
 
@@ -1373,7 +1472,7 @@ static void HandleMemBlock( data32_t insn)
  * shifter carry output will manifest itself as @*carry == 0@ for carry clear
  * and @*carry != 0@ for carry set.
  */
-static data32_t decodeShift( data32_t insn, data32_t *pCarry)
+static INLINE data32_t decodeShift( data32_t insn, data32_t *pCarry)
 {
 	data32_t k	= (insn & INSN_OP2_SHIFT) >> INSN_OP2_SHIFT_SHIFT;
 	data32_t rm	= GetRegister( insn & INSN_OP2_RM );

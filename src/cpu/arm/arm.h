@@ -38,6 +38,8 @@ extern void arm_set_irq_line(int irqline, int state);
 extern void arm_set_irq_callback(int (*callback)(int irqline));
 extern const char *arm_info(void *context, int regnum);
 extern unsigned arm_dasm(char *buffer, unsigned pc);
+extern void arm_set_fast_rom(const UINT8 *base, offs_t end);
+extern void arm_set_fast_ram(UINT8 *base, offs_t origin, offs_t start, offs_t end);
 
 #ifdef MAME_DEBUG
 extern void arm_disasm( char *pBuf, data32_t pc, data32_t opcode );
