@@ -80,6 +80,7 @@ struct BSMT2000Chip
 	INT32		last_rsample;			/* last sample output */
 	INT32		curr_lsample;			/* current sample target */
 	INT32		curr_rsample;			/* current sample target */
+	UINT32		last_sync_cycle;		/* CPU cycle stamp of last throttled stream_update */
 
 	struct BSMT2000Voice *voice;		/* the voices */
 	struct BSMT2000Voice compressed;	/* the compressed voice */
@@ -163,6 +164,24 @@ static void generate_samples(struct BSMT2000Chip *chip, INT32 *left, INT32 *righ
 			INT32 lvol = voice->reg[REG_LEFTVOL];
 			INT32 rvol = voice->reg[REG_RIGHTVOL];
 			int remaining = samples;
+
+			if (rate == 0)
+				continue;
+			if ((lvol | rvol) == 0)
+			{
+				/* Silent voice: advance position in O(1) without sample fetches */
+				UINT32 end = voice->loop_stop_position;
+				UINT32 start = voice->loop_start_position;
+				UINT32 adv = rate * (UINT32)samples;
+				pos += adv;
+				if (pos >= end && end > start)
+				{
+					UINT32 span = end - start;
+					pos = start + ((pos - start) % span);
+				}
+				voice->position = pos;
+				continue;
+			}
 
 			/* loop while we still have samples to generate */
 			while (remaining--)
@@ -479,14 +498,23 @@ static void bsmt2000_reg_write(struct BSMT2000Chip *chip, offs_t offset, data16_
 	struct BSMT2000Voice *voice = &chip->voice[offset % chip->voices];
 	int regindex = offset / chip->voices;
 
-	log_cb(RETRO_LOG_DEBUG, LOGPRE "BSMT#%d write: V%d R%d = %04X\n", chip - bsmt2000, offset % chip->voices, regindex, data);
-
 	/* update the register */
 	if (regindex < REG_TOTAL)
 		COMBINE_DATA(&voice->reg[regindex]);
 
-	/* force an update */
-	stream_update(chip->stream, 0);
+	/* Throttle per-write stream_update (~4ms at 2 MHz M6809) to eliminate
+	 * redundant tiny-chunk BSMT2000 updates on PS3. */
+	if (cpu_getactivecpu() >= 0)
+	{
+		UINT32 now = activecpu_gettotalcycles();
+		if ((UINT32)(now - chip->last_sync_cycle) >= 8000)
+		{
+			chip->last_sync_cycle = now;
+			stream_update(chip->stream, 0);
+		}
+	}
+	else
+		stream_update(chip->stream, 0);
 	
 	/* update parameters for standard voices */
 	switch (regindex)
