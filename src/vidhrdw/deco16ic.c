@@ -857,6 +857,8 @@ void deco16_pdrawgfx(struct mame_bitmap *dest,const struct GfxElement *gfx,
 	int is_alpha, fast_alpha50;
 	UINT8 pri_m = (UINT8)pri_mask;
 	UINT8 spr_m = (UINT8)sprite_mask;
+	UINT8 pri_or = write_pri ? pri_m : 0;
+	int full_row_zero_skip;
 
 	/* check bounds against clip rect */
 	min_x = clip ? clip->min_x : 0;
@@ -899,15 +901,28 @@ void deco16_pdrawgfx(struct mame_bitmap *dest,const struct GfxElement *gfx,
 	x_off = flipx ? (15 - (sx - ox)) : (sx - ox);
 	is_alpha = (transparency == TRANSPARENCY_ALPHA);
 	fast_alpha50 = is_alpha && (alpha_cache.alphas == alpha_cache.alpha[0x81]);
+	full_row_zero_skip = (transparent_color == 0 && (cx - sx) == 16 && (line_mod & 7) == 0);
 
 	if (!is_alpha)
 	{
 		for (y = 0; y < rows; y++, sy++, y_index += y_step)
 		{
-			const UINT8 *source = gfx->gfxdata + ((source_base + y_index) * line_mod) + x_off;
-			UINT32 *destb = (UINT32 *)dest->line[sy];
-			UINT8 *pri = (UINT8 *)priority_bitmap->line[sy];
-			UINT8 *spri = (UINT8 *)sprite_priority_bitmap->line[sy];
+			const UINT8 *row_base = gfx->gfxdata + ((source_base + y_index) * line_mod);
+			const UINT8 *source;
+			UINT32 *destb;
+			UINT8 *pri;
+			UINT8 *spri;
+
+			if (full_row_zero_skip && !(((size_t)row_base) & 7))
+			{
+				const UINT64 *r64 = (const UINT64 *)row_base;
+				if ((r64[0] | r64[1]) == 0)
+					continue;
+			}
+			source = row_base + x_off;
+			destb = (UINT32 *)dest->line[sy];
+			pri = (UINT8 *)priority_bitmap->line[sy];
+			spri = (UINT8 *)sprite_priority_bitmap->line[sy];
 
 			if (!flipx)
 			{
@@ -919,8 +934,7 @@ void deco16_pdrawgfx(struct mame_bitmap *dest,const struct GfxElement *gfx,
 						if (pri_m > pri[x] && spr_m > spri[x])
 						{
 							destb[x] = pal[c];
-							if (write_pri)
-								pri[x] |= pri_m;
+							pri[x] |= pri_or;
 						}
 						spri[x] |= spr_m;
 					}
@@ -936,8 +950,7 @@ void deco16_pdrawgfx(struct mame_bitmap *dest,const struct GfxElement *gfx,
 						if (pri_m > pri[x] && spr_m > spri[x])
 						{
 							destb[x] = pal[c];
-							if (write_pri)
-								pri[x] |= pri_m;
+							pri[x] |= pri_or;
 						}
 						spri[x] |= spr_m;
 					}
@@ -950,10 +963,22 @@ void deco16_pdrawgfx(struct mame_bitmap *dest,const struct GfxElement *gfx,
 		/* Fast 50% XRGB8888 blend: avoids 6 alpha_cache table lookups per pixel */
 		for (y = 0; y < rows; y++, sy++, y_index += y_step)
 		{
-			const UINT8 *source = gfx->gfxdata + ((source_base + y_index) * line_mod) + x_off;
-			UINT32 *destb = (UINT32 *)dest->line[sy];
-			UINT8 *pri = (UINT8 *)priority_bitmap->line[sy];
-			UINT8 *spri = (UINT8 *)sprite_priority_bitmap->line[sy];
+			const UINT8 *row_base = gfx->gfxdata + ((source_base + y_index) * line_mod);
+			const UINT8 *source;
+			UINT32 *destb;
+			UINT8 *pri;
+			UINT8 *spri;
+
+			if (full_row_zero_skip && !(((size_t)row_base) & 7))
+			{
+				const UINT64 *r64 = (const UINT64 *)row_base;
+				if ((r64[0] | r64[1]) == 0)
+					continue;
+			}
+			source = row_base + x_off;
+			destb = (UINT32 *)dest->line[sy];
+			pri = (UINT8 *)priority_bitmap->line[sy];
+			spri = (UINT8 *)sprite_priority_bitmap->line[sy];
 
 			if (!flipx)
 			{
@@ -965,8 +990,7 @@ void deco16_pdrawgfx(struct mame_bitmap *dest,const struct GfxElement *gfx,
 						if (pri_m > pri[x] && spr_m > spri[x])
 						{
 							destb[x] = ((destb[x] & 0x00fefefeU) + (pal[c] & 0x00fefefeU)) >> 1;
-							if (write_pri)
-								pri[x] |= pri_m;
+							pri[x] |= pri_or;
 						}
 						spri[x] |= spr_m;
 					}
