@@ -1581,7 +1581,7 @@ INPUT_PORTS_START( tattass )
 	PORT_BIT( 0x0002, IP_ACTIVE_LOW, IPT_COIN2 )
 	PORT_BIT( 0x0004, IP_ACTIVE_LOW, IPT_SERVICE1 )
 	PORT_BITX(0x0008, IP_ACTIVE_LOW, IPT_SERVICE, DEF_STR( Service_Mode ), KEYCODE_F2, IP_JOY_NONE )
-	PORT_BIT( 0x0010, IP_ACTIVE_LOW, IPT_VBLANK )
+	PORT_BIT( 0x0010, IP_ACTIVE_HIGH, IPT_VBLANK )
 	PORT_BIT( 0x0020, IP_ACTIVE_LOW, IPT_UNUSED ) /* 'soundmask' */
 	PORT_BIT( 0x0040, IP_ACTIVE_LOW, IPT_UNUSED )
 	PORT_BIT( 0x0080, IP_ACTIVE_LOW, IPT_UNUSED )
@@ -3084,9 +3084,25 @@ static READ32_HANDLER( tattass_skip )
 	int left=cycles_left_to_run();
 	data32_t ret=deco32_ram[0];
 
-	if ((activecpu_get_pc() & 0x03fffffc) == 0x1c5ec && left > 32) {
-		/*logerror("%08x (%08x): CPU Spin - %d cycles left this frame ran %d (%d)\n",activecpu_get_pc(),ret,cycles_left_to_run(),cycles_currently_ran(),cycles_left_to_run()+cycles_currently_ran());*/
-		cpu_spinuntil_int();
+	if (left > 32) {
+		offs_t pc = activecpu_get_pc() & 0x03fffffc;
+		if (pc == 0x1c624 && ret == arm_get_reg(ARM32_R1)) {
+			/* Main gameplay VBL wait loop (0x1c620..0x1c62c, 8 cycles/iter):
+			 * Advance R2 idle-headroom counter so the < 0x100 check at 0x1c644
+			 * sees real idle margin instead of falsely tripping the overload flag. */
+			data32_t add = (data32_t)((unsigned)left >> 3);
+			if (add < 0x100u)
+				add = 0x100u;
+			arm_set_reg(ARM32_R2, arm_get_reg(ARM32_R2) + add);
+			cpu_spinuntil_int();
+		}
+		else if (pc == 0x1c5ec || (pc == 0x1c5f0 && ret == arm_get_reg(ARM32_R1))) {
+			cpu_spinuntil_int();
+		}
+		else if (pc == 0x1c680 && (data32_t)(ret - arm_get_reg(ARM32_R1)) < arm_get_reg(ARM32_R0)) {
+			/* Multi-VBL delay loop (0x1c67c..0x1c68c): sleep until next VBL IRQ */
+			cpu_spinuntil_int();
+		}
 	}
 
 	return ret;
@@ -3187,6 +3203,9 @@ static DRIVER_INIT( tattass )
 	deco56_decrypt(REGION_GFX2); /* 141 */
 
 	install_mem_read32_handler(0, 0x100000, 0x100003, tattass_skip);
+	arm_set_fast_rom(memory_region(REGION_CPU1), 0x100000);
+	if (deco32_ram)
+		arm_set_fast_ram((UINT8 *)deco32_ram, 0x100000, 0x100004, 0x120000);
 }
 
 static DRIVER_INIT( nslasher )
