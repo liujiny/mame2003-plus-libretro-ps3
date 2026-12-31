@@ -1022,6 +1022,8 @@ static INLINE void draw_rle_fast(UINT16 *base, UINT16 color)
 	if (rclip < 0) rclip = 0;
 	width -= lclip + rclip;
 	sx += lclip;
+	if (width <= 0 || height <= 0)
+		return;
 
 	/* adjust for flipping */
 	if (VIDEO_TRANSFER_FLAGS & XFERFLAG_YFLIP)
@@ -1045,33 +1047,76 @@ static INLINE void draw_rle_fast(UINT16 *base, UINT16 color)
 		/* left clip */
 		SKIP_RLE(lclip, xleft, count, innercount, src);
 
-		/* loop until gone */
-		for (xleft = width; xleft > 0; )
+		/* Fast non-wrapping row path (common case: no horizontal VRAM wrap) */
+		if ((dstoffs & 511) + (UINT32)width <= 512)
 		{
-			/* load next RLE chunk if needed */
-			GET_NEXT_RUN(xleft, count, innercount, src);
-
-			/* run of literals */
-			if (val == -1)
-				while (innercount--)
-				{
-					int pixel = *src++;
-					if (pixel != transparent_pen)
-						base[dstoffs & vram_mask] = color | pixel;
-					dstoffs++;
-				}
-
-			/* run of non-transparent repeats */
-			else if (val != transparent_pen)
+			UINT16 *dst = base + dstoffs;
+			for (xleft = width; xleft > 0; )
 			{
-				val |= color;
-				while (innercount--)
-					base[dstoffs++ & vram_mask] = val;
-			}
+				GET_NEXT_RUN(xleft, count, innercount, src);
 
-			/* run of transparent repeats */
-			else
-				dstoffs += innercount;
+				if (val == -1)
+				{
+					if (transparent_pen == 0xff)
+					{
+						while (innercount--)
+						{
+							UINT8 pixel = *src++;
+							if (pixel != 0xff)
+								*dst = (UINT16)(color | pixel);
+							dst++;
+						}
+					}
+					else
+					{
+						while (innercount--)
+							*dst++ = (UINT16)(color | *src++);
+					}
+				}
+				else if (val != transparent_pen)
+				{
+					UINT16 fill = (UINT16)(val | color);
+					if (innercount >= 2 && !((uintptr_t)dst & 3))
+					{
+						UINT32 fill32 = ((UINT32)fill << 16) | (UINT32)fill;
+						UINT32 *dst32 = (UINT32 *)dst;
+						int pairs = innercount >> 1;
+						innercount &= 1;
+						while (pairs--)
+							*dst32++ = fill32;
+						dst = (UINT16 *)dst32;
+					}
+					while (innercount--)
+						*dst++ = fill;
+				}
+				else
+					dst += innercount;
+			}
+		}
+		else
+		{
+			/* Fallback wrapping loop */
+			for (xleft = width; xleft > 0; )
+			{
+				GET_NEXT_RUN(xleft, count, innercount, src);
+
+				if (val == -1)
+					while (innercount--)
+					{
+						int pixel = *src++;
+						if (pixel != transparent_pen)
+							base[dstoffs & vram_mask] = color | pixel;
+						dstoffs++;
+					}
+				else if (val != transparent_pen)
+				{
+					val |= color;
+					while (innercount--)
+						base[dstoffs++ & vram_mask] = val;
+				}
+				else
+					dstoffs += innercount;
+			}
 		}
 
 		/* right clip */
@@ -1099,6 +1144,8 @@ static INLINE void draw_rle_fast_xflip(UINT16 *base, UINT16 color)
 	if (rclip < 0) rclip = 0;
 	width -= lclip + rclip;
 	sx -= lclip;
+	if (width <= 0 || height <= 0)
+		return;
 
 	/* adjust for flipping */
 	if (VIDEO_TRANSFER_FLAGS & XFERFLAG_YFLIP)
@@ -1122,33 +1169,64 @@ static INLINE void draw_rle_fast_xflip(UINT16 *base, UINT16 color)
 		/* left clip */
 		SKIP_RLE(lclip, xleft, count, innercount, src);
 
-		/* loop until gone */
-		for (xleft = width; xleft > 0; )
+		if ((dstoffs & 511) >= (UINT32)width)
 		{
-			/* load next RLE chunk if needed */
-			GET_NEXT_RUN(xleft, count, innercount, src);
-
-			/* run of literals */
-			if (val == -1)
-				while (innercount--)
-				{
-					int pixel = *src++;
-					if (pixel != transparent_pen)
-						base[dstoffs & vram_mask] = color | pixel;
-					dstoffs--;
-				}
-
-			/* run of non-transparent repeats */
-			else if (val != transparent_pen)
+			UINT16 *dst = base + dstoffs;
+			for (xleft = width; xleft > 0; )
 			{
-				val |= color;
-				while (innercount--)
-					base[dstoffs-- & vram_mask] = val;
-			}
+				GET_NEXT_RUN(xleft, count, innercount, src);
 
-			/* run of transparent repeats */
-			else
-				dstoffs -= innercount;
+				if (val == -1)
+				{
+					if (transparent_pen == 0xff)
+					{
+						while (innercount--)
+						{
+							UINT8 pixel = *src++;
+							if (pixel != 0xff)
+								*dst = (UINT16)(color | pixel);
+							dst--;
+						}
+					}
+					else
+					{
+						while (innercount--)
+							*dst-- = (UINT16)(color | *src++);
+					}
+				}
+				else if (val != transparent_pen)
+				{
+					UINT16 fill = (UINT16)(val | color);
+					while (innercount--)
+						*dst-- = fill;
+				}
+				else
+					dst -= innercount;
+			}
+		}
+		else
+		{
+			for (xleft = width; xleft > 0; )
+			{
+				GET_NEXT_RUN(xleft, count, innercount, src);
+
+				if (val == -1)
+					while (innercount--)
+					{
+						int pixel = *src++;
+						if (pixel != transparent_pen)
+							base[dstoffs & vram_mask] = color | pixel;
+						dstoffs--;
+					}
+				else if (val != transparent_pen)
+				{
+					val |= color;
+					while (innercount--)
+						base[dstoffs-- & vram_mask] = val;
+				}
+				else
+					dstoffs -= innercount;
+			}
 		}
 
 		/* right clip */
@@ -1535,6 +1613,33 @@ READ32_HANDLER( itech020_video_r )
 VIDEO_UPDATE( itech32 )
 {
 	int y;
+	pen_t *pens = Machine->pens;
+
+	/* Fast 1-plane 16bpp non-rotated path (sftm, wcbowl, shufshot, etc.) */
+	if (itech32_planes == 1 && bitmap->depth == 16 && !(Machine->orientation & (ORIENTATION_SWAP_XY | ORIENTATION_FLIP_X | ORIENTATION_FLIP_Y)))
+	{
+		int min_x = cliprect->min_x;
+		int len = cliprect->max_x - min_x + 1;
+		for (y = cliprect->min_y; y <= cliprect->max_y; y++)
+		{
+			const UINT16 *src1 = &videoplane[0][compute_safe_address(VIDEO_DISPLAY_XORIGIN1, VIDEO_DISPLAY_YORIGIN1 + y)] + min_x;
+			UINT16 *dst = ((UINT16 *)bitmap->line[y]) + min_x;
+			int n = len;
+			while (n >= 4)
+			{
+				dst[0] = (UINT16)pens[src1[0]];
+				dst[1] = (UINT16)pens[src1[1]];
+				dst[2] = (UINT16)pens[src1[2]];
+				dst[3] = (UINT16)pens[src1[3]];
+				dst += 4;
+				src1 += 4;
+				n -= 4;
+			}
+			while (n--)
+				*dst++ = (UINT16)pens[*src1++];
+		}
+		return;
+	}
 
 	/* loop over height */
 	for (y = cliprect->min_y; y <= cliprect->max_y; y++)
@@ -1558,11 +1663,11 @@ VIDEO_UPDATE( itech32 )
 			}
 
 			/* draw from the buffer */
-			draw_scanline16(bitmap, cliprect->min_x, y, cliprect->max_x - cliprect->min_x + 1, &scanline[cliprect->min_x], Machine->pens, -1);
+			draw_scanline16(bitmap, cliprect->min_x, y, cliprect->max_x - cliprect->min_x + 1, &scanline[cliprect->min_x], pens, -1);
 		}
 
 		/* otherwise, draw directly from VRAM */
 		else
-			draw_scanline16(bitmap, cliprect->min_x, y, cliprect->max_x - cliprect->min_x + 1, &src1[cliprect->min_x], Machine->pens, -1);
+			draw_scanline16(bitmap, cliprect->min_x, y, cliprect->max_x - cliprect->min_x + 1, &src1[cliprect->min_x], pens, -1);
 	}
 }
