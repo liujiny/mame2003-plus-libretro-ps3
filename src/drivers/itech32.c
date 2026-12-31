@@ -58,6 +58,8 @@
 static UINT8 vint_state;
 static UINT8 xint_state;
 static UINT8 qint_state;
+static int last_irq_level = -1;
+static UINT8 sftm_idle_enabled = 0;
 
 static data8_t sound_data;
 static UINT8 sound_int_state;
@@ -113,6 +115,10 @@ void itech32_update_interrupts(int vint, int xint, int qint)
 {
 	int level = determine_irq_state(vint, xint, qint);
 
+	if (level == last_irq_level)
+		return;
+	last_irq_level = level;
+
 	/* update it */
 	if (level)
 		cpu_set_irq_line(0, level, ASSERT_LINE);
@@ -147,6 +153,7 @@ static void via6522_timer_callback(int which);
 static MACHINE_INIT( itech32 )
 {
 	vint_state = xint_state = qint_state = 0;
+	last_irq_level = -1;
 	sound_data = 0;
 	sound_int_state = 0;
 
@@ -505,9 +512,83 @@ static READ_HANDLER( sound_speedup_r )
 }
 
 
+static INLINE UINT8 sftm_ram_r8(offs_t addr)
+{
+	return *((const UINT8 *)main_ram + BYTE4_XOR_BE(addr));
+}
+
+static INLINE UINT16 sftm_ram_r16(offs_t addr)
+{
+	return *(const UINT16 *)((const UINT8 *)main_ram + WORD_XOR_BE(addr));
+}
+
+static INLINE UINT32 sftm_ram_r32(offs_t addr)
+{
+	return ((UINT32)sftm_ram_r16(addr) << 16) | (UINT32)sftm_ram_r16(addr + 2);
+}
+
+static READ32_HANDLER( sftm_vbl_flag_r )
+{
+	data32_t val = ((const data32_t *)main_ram)[0x1104 >> 2];
+
+	if (sftm_idle_enabled && ((val >> 8) & 0xff) == 0 && cycles_left_to_run() > 64)
+	{
+		if (activecpu_get_previouspc() == 0x8036e4)
+			cpu_spinuntil_int();
+	}
+	return val;
+}
+
 static WRITE32_HANDLER( itech020_watchdog_w )
 {
 	watchdog_reset_w(0,0);
+
+	if (sftm_idle_enabled && main_ram && cycles_left_to_run() > 64)
+	{
+		offs_t ppc = activecpu_get_previouspc();
+		if (ppc == 0x800482)
+		{
+			/* Cooperative scheduler main loop (0x80046c..0x800488):
+			 * Sleep when the event queue (0x044e) is empty, the cursor (0x0fb6)
+			 * has just wrapped to head (0x05ae), and every task in the linked list
+			 * is either sleeping on the current VBL counter (0x044a) or parked
+			 * in the sleep(0) render-wait loop at 0x8023ba waiting for (0x10fa)==0. */
+			if (sftm_ram_r16(0x044e) == 0 && sftm_ram_r32(0x0fb6) == 0x05ae)
+			{
+				UINT16 vbl = sftm_ram_r16(0x044a);
+				UINT8 wait_flag = sftm_ram_r8(0x10fa);
+				UINT32 node = 0x05ae;
+				int steps;
+				for (steps = 0; steps < 64; steps++)
+				{
+					UINT16 slp;
+					if (node == 0)
+					{
+						cpu_spinuntil_int();
+						break;
+					}
+					if (node < 0x0080 || node > 0x7ff0 || (node & 1))
+						break;
+					slp = sftm_ram_r16(node + 4);
+					if (slp == 0)
+					{
+						UINT32 sp = sftm_ram_r32(node + 6);
+						if (!wait_flag || sp < 0x0080 || sp > 0x7ff8 || (sp & 1) ||
+							sftm_ram_r32(sp) != 0x008023ba)
+							break;
+					}
+					else if (sftm_ram_r16(node + 10) != vbl)
+						break;
+					node = sftm_ram_r32(node);
+				}
+			}
+		}
+		else if (ppc == 0x800ccc || ppc == 0x800cde)
+		{
+			/* Tight VBL-counter delay loops polling (0x044a).w */
+			cpu_spinuntil_int();
+		}
+	}
 }
 
 
@@ -2825,6 +2906,7 @@ ROM_END
 
 static void init_program_rom(void)
 {
+	sftm_idle_enabled = 0;
 	memcpy(main_rom, memory_region(REGION_USER1), memory_region_length(REGION_USER1));
 	memcpy(memory_region(REGION_CPU1), memory_region(REGION_USER1), 0x80);
 }
@@ -2904,6 +2986,35 @@ static void init_sftm_common(int prot_addr, int sound_pc)
 
 	install_mem_write32_handler(0, 0x300000, 0x300003, itech020_color2_w);
 	install_mem_write32_handler(0, 0x380000, 0x380003, itech020_color1_w);
+
+	/* Enable exact scheduler idle-wait skip only when the v1.12 68020 loops match */
+	if (memory_region_length(REGION_USER1) >= 0x4000)
+	{
+		const UINT8 *rom = memory_region(REGION_USER1);
+		if (*(const UINT16 *)(rom + WORD_XOR_BE(0x047c)) == 0x4eb9 &&
+			*(const UINT16 *)(rom + WORD_XOR_BE(0x047e)) == 0x0080 &&
+			*(const UINT16 *)(rom + WORD_XOR_BE(0x0480)) == 0x06ba &&
+			*(const UINT16 *)(rom + WORD_XOR_BE(0x0482)) == 0x13c0 &&
+			*(const UINT16 *)(rom + WORD_XOR_BE(0x0484)) == 0x0040 &&
+			*(const UINT16 *)(rom + WORD_XOR_BE(0x0486)) == 0x0000 &&
+			*(const UINT16 *)(rom + WORD_XOR_BE(0x0488)) == 0x60e2 &&
+			*(const UINT16 *)(rom + WORD_XOR_BE(0x0700)) == 0x207c &&
+			*(const UINT16 *)(rom + WORD_XOR_BE(0x0704)) == 0x05ae &&
+			*(const UINT16 *)(rom + WORD_XOR_BE(0x23b4)) == 0x4eb9 &&
+			*(const UINT16 *)(rom + WORD_XOR_BE(0x23b6)) == 0x0080 &&
+			*(const UINT16 *)(rom + WORD_XOR_BE(0x23b8)) == 0x0710 &&
+			*(const UINT16 *)(rom + WORD_XOR_BE(0x23ba)) == 0x4a38 &&
+			*(const UINT16 *)(rom + WORD_XOR_BE(0x23bc)) == 0x10fa &&
+			*(const UINT16 *)(rom + WORD_XOR_BE(0x23be)) == 0x66ec &&
+			*(const UINT16 *)(rom + WORD_XOR_BE(0x36e4)) == 0x4a39 &&
+			*(const UINT16 *)(rom + WORD_XOR_BE(0x36e6)) == 0x0000 &&
+			*(const UINT16 *)(rom + WORD_XOR_BE(0x36e8)) == 0x1106 &&
+			*(const UINT16 *)(rom + WORD_XOR_BE(0x36ea)) == 0x67f8)
+		{
+			sftm_idle_enabled = 1;
+			install_mem_read32_handler(0, 0x001104, 0x001107, sftm_vbl_flag_r);
+		}
+	}
 }
 
 
