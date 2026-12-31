@@ -1490,10 +1490,23 @@ static INLINE void es5506_reg_write_test(struct ES5506Chip *chip, struct ES5506V
 	}
 }
 
+static INLINE void es550x_maybe_sync(struct ES5506Chip *chip, UINT32 min_cycles)
+{
+	if (cpu_getactivecpu() >= 0)
+	{
+		UINT32 now = activecpu_gettotalcycles();
+		if ((UINT32)(now - chip->last_sync_cycle) < min_cycles)
+			return;
+		chip->last_sync_cycle = now;
+	}
+	stream_update(chip->stream, 0);
+}
+
 static void es5506_reg_write(struct ES5506Chip *chip, offs_t offset, data8_t data)
 {
 	struct ES5506Voice *voice = &chip->voice[chip->current_page & 0x1f];
 	int shift = 8 * (offset & 3);
+	offs_t reg;
 
 	/* accumulate the data */
 	chip->write_latch = (chip->write_latch & ~(0xff000000 >> shift)) | (data << (24 - shift));
@@ -1502,17 +1515,31 @@ static void es5506_reg_write(struct ES5506Chip *chip, offs_t offset, data8_t dat
 	if (shift != 24)
 		return;
 
-	/* PAGE select does not alter audio output; avoid forcing stream_update */
-	if (offset / 4 != (0x78 / 8))
-		stream_update(chip->stream, 0);
+	reg = offset >> 2;
+
+	/* Throttle per-write stream_update (~4ms at 2 MHz M6809) to eliminate
+	 * ~290 tiny-chunk stream syncs/frame while keeping ACTV/MODE immediate. */
+	if (reg != (0x78 / 8) && reg != (0x68 / 8) && reg != (0x70 / 8))
+	{
+		if (chip->current_page < 0x20 && (reg == (0x58 / 8) || reg == (0x60 / 8)))
+		{
+			if (cpu_getactivecpu() >= 0)
+				chip->last_sync_cycle = activecpu_gettotalcycles();
+			stream_update(chip->stream, 0);
+		}
+		else if (chip->current_page < 0x40 && (reg == 0 || !(voice->control & CONTROL_STOPMASK)))
+		{
+			es550x_maybe_sync(chip, 8000);
+		}
+	}
 
 	/* switch off the page and register */
 	if (chip->current_page < 0x20)
-		es5506_reg_write_low(chip, voice, offset / 4, chip->write_latch);
+		es5506_reg_write_low(chip, voice, reg, chip->write_latch);
 	else if (chip->current_page < 0x40)
-		es5506_reg_write_high(chip, voice, offset / 4, chip->write_latch);
+		es5506_reg_write_high(chip, voice, reg, chip->write_latch);
 	else
-		es5506_reg_write_test(chip, voice, offset / 4, chip->write_latch);
+		es5506_reg_write_test(chip, voice, reg, chip->write_latch);
 
 	/* clear the write latch when done */
 	chip->write_latch = 0;
@@ -1713,9 +1740,21 @@ static data8_t es5506_reg_read(struct ES5506Chip *chip, offs_t offset)
 		fprintf(eslog, "read from %02x/%02x -> ", chip->current_page, offset / 4 * 8);
 #endif
 
-	/* PAGE and PAR reads do not depend on sample generation state */
-	if (offset / 4 != (0x78 / 8) && offset / 4 != (0x68 / 8))
-		stream_update(chip->stream, 0);
+	/* Only force stream_update when reading dynamic active voice/IRQ state */
+	{
+		offs_t reg = offset >> 2;
+		if (reg == (0x70 / 8))
+		{
+			if (chip->irq_callback)
+				stream_update(chip->stream, 0);
+			else
+				es550x_maybe_sync(chip, 4000);
+		}
+		else if (reg != (0x78 / 8) && reg != (0x68 / 8) && !(voice->control & CONTROL_STOPMASK))
+		{
+			es550x_maybe_sync(chip, 4000);
+		}
+	}
 
 	/* switch off the page and register */
 	if (chip->current_page < 0x20)
@@ -2194,18 +2233,6 @@ static INLINE void es5505_reg_write_test(struct ES5506Chip *chip, struct ES5506V
 }
 
 
-static INLINE void es5505_maybe_sync(struct ES5506Chip *chip, UINT32 min_cycles)
-{
-	if (cpu_getactivecpu() >= 0)
-	{
-		UINT32 now = activecpu_gettotalcycles();
-		if ((UINT32)(now - chip->last_sync_cycle) < min_cycles)
-			return;
-		chip->last_sync_cycle = now;
-	}
-	stream_update(chip->stream, 0);
-}
-
 static void es5505_reg_write(struct ES5506Chip *chip, offs_t offset, data16_t data, data16_t mem_mask)
 {
 	struct ES5506Voice *voice = &chip->voice[chip->current_page & 0x1f];
@@ -2222,7 +2249,7 @@ static void es5505_reg_write(struct ES5506Chip *chip, offs_t offset, data16_t da
 		}
 		else if (chip->current_page < 0x40 && (offset == 0x00 || !(voice->control & CONTROL_STOPMASK)))
 		{
-			es5505_maybe_sync(chip, 66000);
+			es550x_maybe_sync(chip, 66000);
 		}
 	}
 
@@ -2444,13 +2471,13 @@ static data16_t es5505_reg_read(struct ES5506Chip *chip, offs_t offset)
 		if (chip->irq_callback)
 			stream_update(chip->stream, 0);
 		else
-			es5505_maybe_sync(chip, 33000);
+			es550x_maybe_sync(chip, 33000);
 	}
 	else if (!(voice->control & CONTROL_STOPMASK) &&
 		((chip->current_page < 0x20 && (offset == 0x00 || offset == 0x0a || offset == 0x0b)) ||
 		 (chip->current_page >= 0x20 && chip->current_page < 0x40 && offset <= 0x06)))
 	{
-		es5505_maybe_sync(chip, 33000);
+		es550x_maybe_sync(chip, 33000);
 	}
 
 	/* switch off the page and register */
